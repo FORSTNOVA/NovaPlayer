@@ -69,6 +69,7 @@ object MediaScanner {
         for (item in RootMedia.list(context, dir)) {
             val child = dir.buildUpon().appendPath(item.name).build()
             if (item.directory) {
+                if (item.name.endsWith(".part.hls") || item.name.endsWith(".part.tracks")) continue
                 check(depth < MAX_DEPTH) { "目录层级超过 $MAX_DEPTH，请选择更具体的子目录" }
                 walkRoot(context, child, depth + 1, out)
             } else {

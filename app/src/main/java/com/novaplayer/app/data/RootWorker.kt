@@ -19,6 +19,8 @@ internal object RootWorker {
     const val OPEN = 2
     const val READ = 3
     const val CLOSE = 4
+    const val PARK_TASKS = 5
+    const val PARK_OPEN = 6
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -27,6 +29,7 @@ internal object RootWorker {
         val bases = mapOf(
             "external" to "/data/media/$user/Android/data",
             "private" to "/data/user/$user",
+            "shared" to "/data/media/$user",
         )
         val input = DataInputStream(FileInputStream(FileDescriptor.`in`).buffered())
         val output = DataOutputStream(FileOutputStream(FileDescriptor.out).buffered())
@@ -67,8 +70,18 @@ internal object RootWorker {
                 if (op == -1) break
                 try {
                     when (op) {
-                        LIST, OPEN -> {
+                        PARK_TASKS -> {
+                            ParkDatabase.read(bases.getValue("private")) { dir, bytes ->
+                                out.writeByte(1)
+                                out.writeUTF(dir)
+                                out.writeInt(bytes.size)
+                                out.write(bytes)
+                            }
+                            out.writeByte(0)
+                        }
+                        LIST, OPEN, PARK_OPEN -> {
                             val path = input.readUTF().split('/')
+                            if (op != PARK_OPEN) require(path.first() != "shared")
                             val base = bases.getValue(path.first())
                             val parts = path.drop(1)
                             if (op == LIST) {
@@ -90,7 +103,8 @@ internal object RootWorker {
                                     out.writeByte(0)
                                 }
                             } else {
-                                require(parts.size >= 2 && MediaTypes.video(parts.last()) != null)
+                                if (op == PARK_OPEN) ParkPaths.checkFile(path)
+                                else require(parts.size >= 2 && MediaTypes.video(parts.last()) != null)
                                 val file = open(base, parts, false)
                                 val id = nextId++
                                 files[id] = file

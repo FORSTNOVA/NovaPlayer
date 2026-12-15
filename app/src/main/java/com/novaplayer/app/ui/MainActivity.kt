@@ -97,6 +97,8 @@ import androidx.media3.session.SessionToken
 import com.novaplayer.app.R
 import com.novaplayer.app.data.MediaScanner
 import com.novaplayer.app.data.RootMedia
+import com.novaplayer.app.data.ParkLibrary
+import com.novaplayer.app.data.ParkWork
 import com.novaplayer.app.data.MediaLibraryCache
 import com.novaplayer.app.data.NpPrefs
 import com.novaplayer.app.data.ThumbnailLoader
@@ -148,6 +150,7 @@ private fun LibraryScreen() {
     var searchQuery by remember { mutableStateOf("") }
     var showRootDialog by remember { mutableStateOf(false) }
     var showRootPicker by remember { mutableStateOf(false) }
+    var showPark by rememberSaveable { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
     val authorizationFailure by RootMedia.authorizationFailure.collectAsState()
     var refreshKey by remember { mutableStateOf(0) }
@@ -225,11 +228,27 @@ private fun LibraryScreen() {
         }
     }
 
+    fun playPark(work: ParkWork, index: Int) {
+        appContext.startActivity(Intent(appContext, PlayerActivity::class.java).apply {
+            putExtra(PlayerActivity.EXTRA_PARK_WORK, work.id)
+            putExtra(PlayerActivity.EXTRA_INDEX, index)
+            putExtra(PlayerActivity.EXTRA_TEMPORARY_MEDIA, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
     /** 从迷你播放条打开完整播放页（沿用当前播放队列，不打断播放） */
     fun openFromMini() {
         val c = playerController ?: return
         val count = c.mediaItemCount
         if (count <= 0) return
+        val current = Uri.parse(c.getMediaItemAt(c.currentMediaItemIndex).mediaId)
+        if (ParkLibrary.isPark(current)) {
+            val work = ParkLibrary.catalog?.works?.find { w -> w.tracks.any { it.uri == current } }
+            if (work == null) appContext.toast("作品已不在当前下载列表，请重新读取")
+            else playPark(work, work.tracks.indexOfFirst { it.uri == current })
+            return
+        }
         val entries = ArrayList<MediaEntry>()
         for (i in 0 until count) {
             val item = c.getMediaItemAt(i)
@@ -380,10 +399,7 @@ private fun LibraryScreen() {
                     isPlaying = nowPlayingState,
                     progress = nowProgress,
                     hasNext = (playerController?.mediaItemCount ?: 0) > 1,
-                    onPlayPause = {
-                        val c = playerController
-                        if (c != null) c.playWhenReady = !c.playWhenReady
-                    },
+                    onPlayPause = { playerController?.togglePlayback() },
                     onNext = { playerController?.seekToNextMediaItem() },
                     onStop = { stopMini() },
                     onOpen = { openFromMini() },
@@ -396,7 +412,16 @@ private fun LibraryScreen() {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (showHistory) {
+            if (showPark) {
+                ParkScreen(onBack = { showPark = false }, onPlay = ::playPark, onDisconnect = {
+                    val c = playerController
+                    val item = c?.currentMediaItem
+                    if (item != null && ParkLibrary.isPark(Uri.parse(item.mediaId))) {
+                        c.stop()
+                        c.clearMediaItems()
+                    }
+                })
+            } else if (showHistory) {
                 RecentPlayback(
                     textScale = textScale,
                     onBack = { showHistory = false },
@@ -410,6 +435,7 @@ private fun LibraryScreen() {
                     onAddFolder = { pickFolder.launch(null) },
                     onManageRoots = { showRootDialog = true },
                     onRootFolder = { showRootPicker = true },
+                    onPark = { showPark = true },
                     onHistory = { showHistory = true },
                     onTextSize = { showTextSizeDialog = true },
                     onRefresh = {
@@ -527,7 +553,8 @@ private fun LibraryScreen() {
                         }
                         items.isEmpty() -> {
                             Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                                EmptyLibrary(onAddFolder = { pickFolder.launch(null) }, onRootFolder = { showRootPicker = true })
+                                EmptyLibrary(onAddFolder = { pickFolder.launch(null) },
+                                    onRootFolder = { showRootPicker = true }, onPark = { showPark = true })
                             }
                         }
                         else -> {
@@ -647,6 +674,7 @@ private fun Header(
     onAddFolder: () -> Unit,
     onManageRoots: () -> Unit,
     onRootFolder: () -> Unit,
+    onPark: () -> Unit,
     onHistory: () -> Unit,
     onTextSize: () -> Unit,
     onRefresh: () -> Unit,
@@ -701,6 +729,13 @@ private fun Header(
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text("HentaiPark 媒体库") },
+                    onClick = {
+                        showMenu = false
+                        onPark()
+                    },
+                )
+                DropdownMenuItem(
                     text = { Text("管理已授权文件夹") },
                     onClick = {
                         showMenu = false
@@ -720,16 +755,17 @@ private fun Header(
 }
 
 @Composable
-private fun MediaSearchField(
+internal fun MediaSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    hint: String = "搜索文件名",
 ) {
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
         modifier = modifier.fillMaxWidth(),
-        placeholder = { Text("搜索文件名", style = MaterialTheme.typography.bodyMedium) },
+        placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium) },
         leadingIcon = {
             Icon(
                 Icons.Filled.Search,
@@ -762,7 +798,7 @@ private fun MediaSearchField(
 }
 
 @Composable
-private fun FilterPill(
+internal fun FilterPill(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -790,7 +826,7 @@ private fun FilterPill(
 }
 
 @Composable
-private fun EmptyLibrary(onAddFolder: () -> Unit, onRootFolder: () -> Unit) {
+private fun EmptyLibrary(onAddFolder: () -> Unit, onRootFolder: () -> Unit, onPark: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -822,6 +858,7 @@ private fun EmptyLibrary(onAddFolder: () -> Unit, onRootFolder: () -> Unit) {
             Text("选择文件夹")
         }
         TextButton(onClick = onRootFolder) { Text("添加 Root 目录") }
+        TextButton(onClick = onPark) { Text("HentaiPark 媒体库") }
     }
 }
 

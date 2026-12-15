@@ -116,6 +116,8 @@ import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
 import com.novaplayer.app.data.FramePreviewer
 import com.novaplayer.app.data.RootMedia
+import com.novaplayer.app.data.ParkLibrary
+import com.novaplayer.app.util.toast
 import com.novaplayer.app.data.NpPrefs
 import com.novaplayer.app.model.MediaEntry
 import com.novaplayer.app.playback.PlaybackService
@@ -124,6 +126,15 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private enum class SwipeMode { NONE, BRIGHTNESS, VOLUME }
+
+internal fun Player.togglePlayback() {
+    if (playbackState == Player.STATE_ENDED) {
+        seekToDefaultPosition()
+        play()
+    } else {
+        playWhenReady = !playWhenReady
+    }
+}
 
 class PlayerActivity : ComponentActivity() {
 
@@ -142,9 +153,17 @@ class PlayerActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
 
+        val workId = intent.getStringExtra(EXTRA_PARK_WORK)
         @Suppress("DEPRECATION")
-        val entries: List<MediaEntry> =
-            intent.getParcelableArrayListExtra(EXTRA_ENTRIES) ?: emptyList()
+        val entries: List<MediaEntry> = if (workId != null) {
+            val work = ParkLibrary.catalog?.works?.find { it.id == workId }
+            if (work == null) {
+                toast("HentaiPark 会话已结束，请重新读取下载")
+                finish()
+                return
+            }
+            work.queue()
+        } else intent.getParcelableArrayListExtra(EXTRA_ENTRIES) ?: emptyList()
         val startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
         val entry = entries.getOrNull(startIndex)
         currentIsVideo = entry?.isVideo ?: true
@@ -269,6 +288,7 @@ class PlayerActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_ENTRIES = "entries"
+        const val EXTRA_PARK_WORK = "park_work"
         const val EXTRA_INDEX = "index"
         const val EXTRA_TEMPORARY_MEDIA = "temporary_media"
     }
@@ -320,6 +340,14 @@ private fun PlayerScreen(
     var previewFrame by remember { mutableStateOf<ImageBitmap?>(null) }
 
     val itemCount = entries.size
+    val currentUri = entries.getOrNull(currentIndex)?.uri
+    val parkTrack = remember(currentUri) {
+        if (currentUri != null && ParkLibrary.isPark(currentUri)) {
+            ParkLibrary.catalog?.tracks?.get(currentUri.pathSegments[1])
+        } else null
+    }
+    val hasCaptions = parkTrack != null && parkTrack.subtitles.isNotEmpty()
+    var subtitleIndex by remember(currentUri) { mutableIntStateOf(0) }
 
     // ---------- 连接后台播放服务 ----------
     DisposableEffect(Unit) {
@@ -344,6 +372,7 @@ private fun PlayerScreen(
         val c = controller
         val listener = if (c != null) {
             shuffleEnabled = c.shuffleModeEnabled
+            isPlaying = c.isPlaying
             // MediaController 实现了 Player，因此这里注册的是 Player.Listener
             object : Player.Listener {
                 override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -382,7 +411,9 @@ private fun PlayerScreen(
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     val reason = error.localizedMessage ?: error.errorCodeName
                     val failedItem = c.currentMediaItem
-                    errorMsg = if (failedItem != null && RootMedia.isRoot(Uri.parse(failedItem.mediaId))) {
+                    errorMsg = if (failedItem != null && ParkLibrary.isPark(Uri.parse(failedItem.mediaId))) {
+                        "HentaiPark 播放失败 · $reason。请检查下载文件是否完整并刷新作品列表。"
+                    } else if (failedItem != null && RootMedia.isRoot(Uri.parse(failedItem.mediaId))) {
                         "Root 媒体播放失败 · $reason。请检查授权和文件，返回媒体库重新扫描。"
                     } else "播放失败：$reason"
                     isPlaying = false
@@ -425,7 +456,10 @@ private fun PlayerScreen(
             val sameTrack = c.currentMediaItem?.mediaId == items[currentIndex].mediaId
             val sameQueue = sameTrack && c.mediaItemCount == items.size &&
                 items.indices.all { c.getMediaItemAt(it).mediaId == items[it].mediaId }
-            if (sameQueue && c.playerError == null) return@LaunchedEffect
+            if (sameQueue && c.playerError == null) {
+                positionMs = c.currentPosition
+                return@LaunchedEffect
+            }
             val startMs = if (sameTrack) c.currentPosition else 0L
             c.setMediaItems(items, currentIndex, startMs)
             c.shuffleModeEnabled = false
@@ -436,7 +470,7 @@ private fun PlayerScreen(
     }
 
     // ---------- 进度轮询 ----------
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, currentUri) {
         while (isPlaying) {
             val c = controller
             if (c != null && !scrubbing) {
@@ -444,7 +478,7 @@ private fun PlayerScreen(
                 val d = c.duration
                 if (d > 0L) durationMs = d
             }
-            delay(500)
+            delay(if (hasCaptions) 100 else 500)
         }
     }
 
@@ -502,7 +536,7 @@ private fun PlayerScreen(
     // ---------- 拖动进度条时的预览帧（仅视频） ----------
     // key 每 300ms 一档：滑动时只保留最新一次解码请求，避免堆积
     LaunchedEffect(if (scrubbing) scrubMs / 300 else -1L, isVideo) {
-        if (!scrubbing || !isVideo) {
+        if (!scrubbing || !isVideo || parkTrack?.file?.endsWith(".m3u8") == true) {
             previewFrame = null
             return@LaunchedEffect
         }
@@ -551,7 +585,7 @@ private fun PlayerScreen(
 
     fun togglePlay() {
         val c = controller ?: return
-        c.playWhenReady = !c.playWhenReady
+        c.togglePlayback()
         controlsVisible = true
         uiTick++
     }
@@ -656,6 +690,10 @@ private fun PlayerScreen(
             )
         } else {
             AudioVisual()
+        }
+
+        if (hasCaptions && subtitleIndex >= 0) {
+            CaptionOverlay(parkTrack.subtitles[subtitleIndex], positionMs, isVideo, controlsVisible)
         }
 
         // 快进 / 快退提示
@@ -792,6 +830,9 @@ private fun PlayerScreen(
                             )
                         }
                     }
+                    if (hasCaptions) {
+                        CaptionMenu(parkTrack.subtitles, subtitleIndex) { subtitleIndex = it }
+                    }
                     // 快进 / 快退秒数设置
                     Box {
                         Icon(
@@ -864,7 +905,7 @@ private fun PlayerScreen(
         }
 
         // ---------- 进度拖动预览（YouTube 风格，跟随手指位置） ----------
-        if (scrubbing && isVideo) {
+        if (scrubbing && isVideo && parkTrack?.file?.endsWith(".m3u8") != true) {
             val configuration = LocalConfiguration.current
             val density = LocalDensity.current
             val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
@@ -1000,6 +1041,7 @@ private fun PlayerScreen(
                 onScrubMove = { ms -> scrubMs = ms },
                 onScrubEnd = { ms ->
                     scrubbing = false
+                    positionMs = ms
                     controller?.seekTo(ms)
                     uiTick++
                 },

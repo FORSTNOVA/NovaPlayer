@@ -132,15 +132,26 @@ internal object RootMedia {
         }
     }
 
-    fun open(context: Context, uri: Uri): RootFile {
+    fun parkTasks(context: Context) = usePipe(context) { it.parkTasks() }
+
+    fun parkFile(context: Context, path: String) = usePipe(context) { it.open(path, RootWorker.PARK_OPEN) }
+
+    fun open(context: Context, uri: Uri): MediaReader {
+        if (ParkLibrary.isPark(uri)) return ParkLibrary.open(context, uri)
         val file = authorizedPath(uri, NpPrefs.roots(context))
         return usePipe(context) { it.open(file) }
     }
 }
 
+internal interface MediaReader : Closeable {
+    val size: Long
+    val modified: Long
+    fun read(offset: Long, count: Int, buffer: ByteArray): Int
+}
+
 internal class RootFile(private val pipe: RootPipe, private val id: Int,
-    val size: Long, val modified: Long) : Closeable {
-    fun read(offset: Long, count: Int, buffer: ByteArray) = pipe.read(id, offset, count, buffer)
+    override val size: Long, override val modified: Long) : MediaReader {
+    override fun read(offset: Long, count: Int, buffer: ByteArray) = pipe.read(id, offset, count, buffer)
     override fun close() = pipe.closeFile(id)
 }
 
@@ -193,7 +204,18 @@ internal class RootPipe(private val input: DataInputStream, private val out: Dat
         }
     }
 
-    fun open(path: String) = request(RootWorker.OPEN, { writeUTF(path) }) {
+    fun parkTasks() = request(RootWorker.PARK_TASKS, {}) {
+        buildList {
+            while (status()) {
+                val directory = input.readUTF()
+                val length = input.readInt()
+                if (length !in 1..ParkDatabase.LIMIT) throw IOException("Root 返回了无效的任务长度")
+                add(directory to ByteArray(length).also(input::readFully).decodeToString())
+            }
+        }
+    }
+
+    fun open(path: String, op: Int = RootWorker.OPEN) = request(op, { writeUTF(path) }) {
         status()
         handles++
         RootFile(this, input.readInt(), input.readLong(), input.readLong())

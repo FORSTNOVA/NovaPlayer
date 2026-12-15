@@ -2,9 +2,21 @@
 
 青播是一款适用于 Android 8.0 及以上设备的离线音视频播放器。支持本地媒体库、后台播放、画中画、断点续播和音量均衡。普通播放无需 Root。
 
-**[下载 1.0.2 调试版 APK](https://github.com/FORSTNOVA/NovaPlayer/releases/download/v1.0.2/NovaPlayer-1.0.2-debug.apk)** · [版本说明与 SHA-256](https://github.com/FORSTNOVA/NovaPlayer/releases/tag/v1.0.2) · [历史版本](https://github.com/FORSTNOVA/NovaPlayer/releases)
+**[下载 1.0.3 调试版 APK](https://github.com/FORSTNOVA/NovaPlayer/releases/download/v1.0.3/NovaPlayer-1.0.3-debug.apk)** · [版本说明与 SHA-256](https://github.com/FORSTNOVA/NovaPlayer/releases/tag/v1.0.3) · [历史版本](https://github.com/FORSTNOVA/NovaPlayer/releases)
 
-当前版本为预发行版。与本仓库 1.0.1 调试版的包名和签名一致，可直接尝试覆盖安装。
+1.0.3 是调试预发行版，新增 HentaiPark 离线媒体库，支持按作品浏览、本地 HLS 播放和同步字幕。与本仓库发布的 1.0.2 调试版包名和签名一致，可直接覆盖安装。
+
+## HentaiPark 离线媒体库
+
+1. 在空媒体库点「HentaiPark 媒体库」，已有媒体时点右上角「⋯ → HentaiPark 媒体库」。
+2. 点「通过 Root 读取下载」，在 Root 管理器中允许青播使用 `su`。青播只读查询当前用户的 `com.hentaipark.hentai_park` 下载记录，根据任务记录的实际路径读取离线清单。
+3. 切换「视频」或「音声」，按作品名、来源或音轨名搜索。进入作品后可以逐层浏览目录，点单集或音轨从该项起按清单顺序播放，也可点「播放整部作品」。
+4. 音轨有关联的 LRC、SRT 或 WebVTT 字幕时，默认显示第一条。点播放页顶部的字幕图标可以切换或关闭。
+5. 新增、移动或删除下载后，回到作品列表点刷新。点「断开」停止专用媒体库播放并清除本次索引。青播不将作品写入普通媒体库或最近播放，但会记住播放进度。系统级 Root 授权需要在 Root 管理器中撤销。
+
+支持 [HentaiPark](https://github.com/twobirdsfly/Hentai-Park) 0.15.6 与 0.17.1 源码中的下载结构，读取 `download_tasks` 已完成章节和 `bundle.json` 音轨目录。支持当前用户的应用私有目录、应用专属外部目录和内部共享存储的自定义下载目录。暂不支持可移除存储卡、跨用户目录、直播录制、加密播放清单和远程资源。音视频不会整段复制到青播。
+
+本地 HLS（含独立音视频轨道）按一个媒体项目播放。请保留原有 `.part.hls` 和 `.part.tracks` 目录。HLS 支持进度跳转，暂不提供拖动缩略图。文件和数据库格式异常时会显示错误，需在来源应用中核对下载。
 
 ## 如何添加媒体
 
@@ -13,6 +25,7 @@
 | 手机或 SD 卡上的普通文件夹 | 点首页文件夹图标，用系统选择器授权目录 | 否 |
 | 文件管理器或其他应用里的单个文件 | 在来源应用点「打开方式」或「分享」，选择青播 | 否，来源应用需授予读取权限 |
 | 其他应用的 `Android/data` 或私有目录 | 点首页「⋯ → 添加 Root 目录」 | 是 |
+| HentaiPark 已完成的离线作品 | 点「⋯ → HentaiPark 媒体库」 | 是 |
 
 ### 添加 Root 目录
 
@@ -38,6 +51,7 @@
 | --- | --- |
 | 媒体库 | 通过系统文件夹选择器一次性授权目录（可授权多个，支持 SD 卡与内部存储），自动递归扫描目录及子目录 |
 | Root 媒体 | 可选，按包名添加应用数据目录及其子目录，与普通媒体共用搜索、排序、播放列表和播放控制 |
+| HentaiPark 离线媒体库 | 通过 Root 读取已完成的下载，按作品、分集和音轨浏览，支持本地 HLS 和 LRC、SRT、WebVTT 字幕 |
 | 媒体库缓存 | 扫描结果（含时长、大小）持久化保存，重启直接恢复；首次使用、授权目录变化或手动重新扫描时更新，先显示列表再解析时长 |
 | 列表缩略图 | 视频自动截取关键帧、音乐读取**内嵌封面**，带内存 LRU 缓存与并发控制，滚动流畅 |
 | 分类浏览 | 全部 / 视频 / 音乐支持按名称、修改时间、文件大小、时长升降序排列，分别记住选择；搜索沿用当前顺序 |
@@ -193,6 +207,12 @@
 
 macOS 和 Linux 使用 `./gradlew`。调试 APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。项目使用 AGP 内置 Kotlin，无需额外应用 `org.jetbrains.kotlin.android` 插件。
 
+### 1.0.3 验证范围
+
+- 20 项 JVM 单元测试通过。Android 16 模拟器设备测试通过 14/16，未通过的是上一版在同一模拟器上也会超时的两项响度放大测试。
+- 另在独立模拟器中用自建 SQLite 下载记录、音轨清单和媒体样本验证了只读查询、分集排序、音视频分离的 fMP4 HLS、TS HLS、普通 MP4、WAV、字幕切换、跳转和重播。授权失败提示也已验证。
+- 模拟器使用调试 Root 启动只读进程。尚未在已 Root 真机上验证实际授权和现有 HentaiPark 下载。
+
 ### 1.0.2 验证范围
 
 - 13 项 JVM 单元测试全部通过。Android 16 模拟器上 13 项设备测试通过 11 项，包含 2 项新增的 Root 媒体测试。
@@ -209,5 +229,8 @@ macOS 和 Linux 使用 `./gradlew`。调试 APK 生成在 `app/build/outputs/apk
 | `ui/PlayerActivity.kt`、`ui/ExternalMediaActivity.kt` | 播放界面、手势和外部分享入口 |
 | `data/MediaScanner.kt`、`data/MediaLibraryCache.kt` | 递归扫描、时长解析和媒体库缓存 |
 | `data/RootMedia.kt`、`data/RootWorker.kt`、`data/RootMediaProvider.kt` | 路径授权、只读文件访问和随机读取 |
+| `data/ParkDatabase.kt`、`data/ParkLibrary.kt`、`data/ParkPaths.kt` | 下载任务、资源清单和目录校验 |
+| `data/ParkPlaylist.kt`、`data/ParkCaptions.kt` | 本地 HLS 引用校验及字幕时间轴 |
+| `ui/ParkScreen.kt`、`ui/ParkSubtitles.kt` | 作品列表、音轨目录和字幕控制 |
 | `playback/PlaybackService.kt`、`playback/LoudnessNormalization.kt` | 后台播放、定时暂停和响度处理 |
 | `data/NpPrefs.kt` | 目录、历史、播放进度和用户设置 |

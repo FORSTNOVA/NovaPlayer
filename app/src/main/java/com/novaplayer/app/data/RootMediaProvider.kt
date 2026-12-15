@@ -65,7 +65,7 @@ class RootMediaProvider : ContentProvider() {
         throw UnsupportedOperationException()
 }
 
-internal fun proxy(storage: StorageManager, handler: Handler, file: RootFile): ParcelFileDescriptor {
+internal fun proxy(storage: StorageManager, handler: Handler, file: MediaReader): ParcelFileDescriptor {
     val callback = object : ProxyFileDescriptorCallback() {
         override fun onGetSize() = file.size
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
