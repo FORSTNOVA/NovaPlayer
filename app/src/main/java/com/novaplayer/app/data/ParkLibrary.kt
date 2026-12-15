@@ -9,6 +9,8 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,21 +33,57 @@ internal data class ParkWork(val id: String, val title: String, val source: Stri
 
 internal class ParkCatalog(val works: List<ParkWork>, val root: Uri?) {
     val tracks = works.flatMap { it.tracks }.associateBy { it.key }
+    private val entries = works.flatMap { it.queue() }.distinctBy { it.uri }
+    private val paths = tracks.values.mapTo(hashSetOf()) { it.path }
+
+    /** Match ordinary Root and primary-storage SAF files by path, never by display name. */
+    fun mergedWith(ordinary: List<MediaEntry>): List<MediaEntry> {
+        val duplicates = mutableMapOf<String, MediaEntry>()
+        val result = ArrayList<MediaEntry>(ordinary.size + entries.size)
+        for (entry in ordinary) {
+            val uri = entry.uri
+            val path = when {
+                RootMedia.isRoot(uri) -> uri.pathSegments.joinToString("/")
+                uri.authority == "com.android.externalstorage.documents" &&
+                    uri.lastPathSegment?.startsWith("primary:") == true ->
+                    "shared/" + requireNotNull(uri.lastPathSegment).removePrefix("primary:")
+                else -> null
+            }
+            if (path != null && path in paths) duplicates[path] = entry else result.add(entry)
+        }
+        for (entry in entries) {
+            val track = tracks.getValue(entry.uri.pathSegments[1])
+            val scanned = duplicates[track.path]
+            result.add(when {
+                scanned != null -> scanned.copy(uri = entry.uri, displayName = entry.displayName)
+                track.size != null && !track.file.endsWith(".m3u8") -> entry.copy(sizeBytes = track.size)
+                else -> entry
+            })
+        }
+        return result
+    }
+
+    fun contains(uri: Uri) = tracks[uri.pathSegments[1]]?.uri == uri
 }
 
 internal object ParkLibrary {
-    @Volatile var catalog: ParkCatalog? = null
-        private set
+    private val currentCatalog = MutableStateFlow<ParkCatalog?>(null)
+    val updates = currentCatalog.asStateFlow()
+    val catalog: ParkCatalog? get() = currentCatalog.value
 
     fun isPark(uri: Uri) = uri.authority == RootMedia.AUTHORITY && uri.pathSegments.firstOrNull() == "park"
 
-    suspend fun refresh(context: Context, root: Uri?): ParkCatalog = withContext(Dispatchers.IO) {
+    fun isHls(uri: Uri) = isPark(uri) && uri.lastPathSegment?.endsWith(".m3u8") == true
+
+    suspend fun refresh(context: Context, root: Uri?, previous: ParkCatalog? = catalog): ParkCatalog = withContext(Dispatchers.IO) {
         RootMedia.retryAuthorization()
         fun read(path: String) = RootMedia.parkFile(context, path, root).use { it.text() }
         val works = if (root == null) fromDatabase(context, ::read)
             else ParkFolders.scan(root, { RootMedia.list(context, it, park = true) }, ::read)
         currentCoroutineContext().ensureActive()
-        ParkCatalog(works, root).also { catalog = it }
+        val result = ParkCatalog(works, root)
+        if (!currentCatalog.compareAndSet(previous, result)) throw IOException("扫描期间媒体库连接已变更，请重新扫描")
+        result
     }
 
     private suspend fun fromDatabase(context: Context, read: (String) -> String): List<ParkWork> {
@@ -60,7 +98,7 @@ internal object ParkLibrary {
         }
     }
 
-    fun disconnect() { catalog = null }
+    fun disconnect() { currentCatalog.value = null }
 
     internal fun parse(dir: String, task: JSONObject, user: Int, read: (String) -> String): ParkWork {
         val source = task.getString("source")

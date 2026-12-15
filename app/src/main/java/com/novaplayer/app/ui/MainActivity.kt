@@ -143,7 +143,12 @@ class MainActivity : ComponentActivity() {
 private fun LibraryScreen() {
     val appContext = LocalContext.current.applicationContext
     var rootUris by remember { mutableStateOf(NpPrefs.roots(appContext)) }
-    var items by remember { mutableStateOf(emptyList<MediaEntry>()) }
+    var scannedItems by remember { mutableStateOf(emptyList<MediaEntry>()) }
+    val parkCatalog by ParkLibrary.updates.collectAsState()
+    val items = remember(scannedItems, parkCatalog) {
+        val connected = parkCatalog
+        if (connected == null) scannedItems else connected.mergedWith(scannedItems)
+    }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var tabIndex by remember { mutableStateOf(0) }
@@ -228,6 +233,23 @@ private fun LibraryScreen() {
         }
     }
 
+    // A refresh or disconnect must not leave inaccessible items in a mixed queue.
+    LaunchedEffect(playerController, parkCatalog) {
+        val c = playerController ?: return@LaunchedEffect
+        val connected = parkCatalog
+        var end = c.mediaItemCount
+        for (i in c.mediaItemCount - 1 downTo 0) {
+            val uri = Uri.parse(c.getMediaItemAt(i).mediaId)
+            if (ParkLibrary.isPark(uri) && connected?.contains(uri) != true) {
+                if (i == c.currentMediaItemIndex) c.pause()
+            } else {
+                if (end > i + 1) c.removeMediaItems(i + 1, end)
+                end = i
+            }
+        }
+        if (end > 0) c.removeMediaItems(0, end)
+    }
+
     fun playPark(work: ParkWork, index: Int) {
         appContext.startActivity(Intent(appContext, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_PARK_WORK, work.id)
@@ -242,13 +264,6 @@ private fun LibraryScreen() {
         val c = playerController ?: return
         val count = c.mediaItemCount
         if (count <= 0) return
-        val current = Uri.parse(c.getMediaItemAt(c.currentMediaItemIndex).mediaId)
-        if (ParkLibrary.isPark(current)) {
-            val work = ParkLibrary.catalog?.works?.find { w -> w.tracks.any { it.uri == current } }
-            if (work == null) appContext.toast("作品已不在当前下载列表，请重新读取")
-            else playPark(work, work.tracks.indexOfFirst { it.uri == current })
-            return
-        }
         val entries = ArrayList<MediaEntry>()
         for (i in 0 until count) {
             val item = c.getMediaItemAt(i)
@@ -262,7 +277,7 @@ private fun LibraryScreen() {
             )
         }
         val intent = Intent(appContext, PlayerActivity::class.java).apply {
-            putParcelableArrayListExtra(PlayerActivity.EXTRA_ENTRIES, entries)
+            putPlaybackQueue(entries)
             putExtra(PlayerActivity.EXTRA_INDEX, c.currentMediaItemIndex)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -282,18 +297,20 @@ private fun LibraryScreen() {
     LaunchedEffect(rootUris, refreshKey) {
         loading = true
         scanError = null
-        if (rootUris.isEmpty()) {
-            items = emptyList()
-            loading = false
-            return@LaunchedEffect
-        }
         try {
-            if (refreshKey != 0) withContext(Dispatchers.IO) { RootMedia.retryAuthorization() }
+            if (refreshKey != 0) {
+                withContext(Dispatchers.IO) { RootMedia.retryAuthorization() }
+                parkCatalog?.let { ParkLibrary.refresh(appContext, it.root, it) }
+            }
+            if (rootUris.isEmpty()) {
+                scannedItems = emptyList()
+                return@LaunchedEffect
+            }
             val cached = if (refreshKey == 0) {
                 MediaLibraryCache.load(appContext, rootUris)
             } else null
             if (cached != null) {
-                items = cached
+                scannedItems = cached
                 Log.d("MediaLibrary", "Loaded ${cached.size} entries from cache")
                 return@LaunchedEffect
             }
@@ -301,9 +318,9 @@ private fun LibraryScreen() {
             MediaScanner.clearDurationCache()
             val found = MediaScanner.scanRoots(appContext, rootUris)
             // 不必等待所有文件的时长解析完成才显示媒体库。
-            items = found
+            scannedItems = found
             val enriched = MediaScanner.enrichDurations(appContext, found)
-            items = enriched
+            scannedItems = enriched
             MediaLibraryCache.save(appContext, rootUris, enriched)
             Log.d("MediaLibrary", "Saved ${enriched.size} scanned entries")
         } catch (cancelled: CancellationException) {
@@ -333,11 +350,14 @@ private fun LibraryScreen() {
     fun openPlayer(entries: List<MediaEntry>, index: Int) {
         if (entries.isEmpty()) return
         val entry = entries.getOrNull(index) ?: return
+        val missing = entries.firstOrNull { ParkLibrary.isPark(it.uri) && parkCatalog?.contains(it.uri) != true }
+        if (missing != null) {
+            appContext.toast("请先连接包含「${missing.displayName}」的 HentaiPark 媒体库")
+            return
+        }
         NpPrefs.pushHistory(appContext, entry)
         val intent = Intent(appContext, PlayerActivity::class.java).apply {
-            putParcelableArrayListExtra(
-                PlayerActivity.EXTRA_ENTRIES, ArrayList(entries)
-            )
+            putPlaybackQueue(entries)
             putExtra(PlayerActivity.EXTRA_INDEX, index.coerceIn(0, entries.size - 1))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -413,14 +433,13 @@ private fun LibraryScreen() {
                 .padding(padding)
         ) {
             if (showPark) {
-                ParkScreen(onBack = { showPark = false }, onPlay = ::playPark, onDisconnect = {
-                    val c = playerController
-                    val item = c?.currentMediaItem
-                    if (item != null && ParkLibrary.isPark(Uri.parse(item.mediaId))) {
-                        c.stop()
-                        c.clearMediaItems()
-                    }
-                })
+                ParkScreen(onBack = {
+                    showPark = false
+                    tabIndex = 0
+                    searchQuery = ""
+                    currentPlaylistId = null
+                    libraryScroll.requestScrollToItem(0)
+                }, onPlay = ::playPark)
             } else if (showHistory) {
                 RecentPlayback(
                     textScale = textScale,
@@ -445,7 +464,7 @@ private fun LibraryScreen() {
                 )
                 if (scanError != null) {
                     Text(requireNotNull(scanError), Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
-                } else if (rootUris.any { RootMedia.isRoot(Uri.parse(it)) }) {
+                } else if (parkCatalog != null || rootUris.any { RootMedia.isRoot(Uri.parse(it)) }) {
                     authorizationFailure?.let {
                         Text(requireNotNull(it.message), Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
                     }
@@ -623,7 +642,7 @@ private fun LibraryScreen() {
                 NpPrefs.removeRoot(appContext, uriString)
                 rootUris = NpPrefs.roots(appContext)
                 if (RootMedia.isRoot(Uri.parse(uriString))) {
-                    items = items.filterNot { it.uri.toString().startsWith("$uriString/") }
+                    scannedItems = scannedItems.filterNot { it.uri.toString().startsWith("$uriString/") }
                 }
                 showRootDialog = false
             },
@@ -951,7 +970,7 @@ private fun LibraryRow(
     val thumbKey = entry.uri.toString()
     var thumb by remember(thumbKey) { mutableStateOf(ThumbnailLoader.cached(thumbKey)) }
     LaunchedEffect(thumbKey) {
-        if (thumb == null) {
+        if (thumb == null && !ParkLibrary.isHls(entry.uri)) {
             // 轻微延迟：快速滑动时跳过这些项，避免无效解码
             delay(80)
             thumb = ThumbnailLoader.load(appCtx, entry.uri, entry.isVideo)
@@ -993,8 +1012,8 @@ private fun LibraryRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            if (textScale >= 1.15f) {
-                // 「大 / 超大」字号：靠换行完整显示长名称
+            if (textScale >= 1.15f || ParkLibrary.isPark(entry.uri)) {
+                // 作品和音轨标题通常较长，换行后也可直接点标题播放。
                 Text(
                     entry.displayName,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = (15 * textScale).sp),
@@ -1015,13 +1034,21 @@ private fun LibraryRow(
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (entry.durationMs > 0) formatDuration(entry.durationMs)
-                    else if (entry.sizeBytes > 0) formatBytes(entry.sizeBytes)
-                    else "--:--",
+                    when {
+                        ParkLibrary.isHls(entry.uri) -> "HentaiPark · HLS"
+                        ParkLibrary.isPark(entry.uri) -> {
+                            val format = requireNotNull(entry.uri.lastPathSegment).substringAfterLast('.').uppercase()
+                            if (entry.durationMs > 0) "HentaiPark · $format · ${formatDuration(entry.durationMs)}"
+                            else "HentaiPark · $format"
+                        }
+                        entry.durationMs > 0 -> formatDuration(entry.durationMs)
+                        entry.sizeBytes > 0 -> formatBytes(entry.sizeBytes)
+                        else -> "--:--"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (entry.durationMs > 0 && entry.sizeBytes > 0) {
+                if ((entry.durationMs > 0 || ParkLibrary.isPark(entry.uri)) && entry.sizeBytes > 0) {
                     Text(
                         " · ${formatBytes(entry.sizeBytes)}",
                         style = MaterialTheme.typography.bodySmall,

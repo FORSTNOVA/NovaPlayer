@@ -108,7 +108,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val exoPlayer = ExoPlayer.Builder(this, NormalizationRenderersFactory(this, realtimeProcessor)).build().apply {
+        val exoPlayer = ExoPlayer.Builder(this, NormalizationRenderersFactory(this, realtimeProcessor), LibrarySources(this))
+            .setStuckBufferingDetectionTimeoutMs(20_000)
+            .build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

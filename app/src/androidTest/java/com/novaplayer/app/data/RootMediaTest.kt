@@ -9,6 +9,8 @@ import android.system.Os
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSpec
+import com.novaplayer.app.playback.ParkDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
 import com.novaplayer.app.ui.externalMediaUri
@@ -164,7 +166,8 @@ class RootMediaTest {
         val playlist = episode.resolve("video_720p.m3u8")
         val pieces = episode.resolve(playlist.name + ".part.hls")
         check(pieces.mkdirs())
-        val segment = pieces.resolve("1.ts").apply { writeBytes(byteArrayOf(42)) }
+        val data = ByteArray(300_001) { (it * 31).toByte() }
+        val segment = pieces.resolve("1.ts").apply { writeBytes(data) }
         playlist.writeText("#EXTM3U\n#EXTINF:2,\n${pieces.name}/1.ts\n#EXT-X-ENDLIST\n")
         val empty = files.resolve("empty")
         check(empty.mkdir())
@@ -194,8 +197,37 @@ class RootMediaTest {
                         val hls = library.works.single { it.video }.tracks.single()
                         RootMedia.open(context, hls.uri).use { assertEquals(playlist.length(), it.size) }
                         val piece = Uri.withAppendedPath(hls.uri.buildUpon().path("/park/${hls.key}/${pieces.name}").build(), "1.ts")
-                        RootMedia.open(context, piece).use { assertEquals(1L, it.size) }
+                        RootMedia.open(context, piece).use { assertEquals(data.size.toLong(), it.size) }
+                        val direct = ParkDataSource(context)
+                        val range = DataSpec.Builder().setUri(piece).setPosition(187).setLength(170_000).build()
+                        try {
+                            assertEquals(170_000L, direct.open(range))
+                            val target = ByteArray(170_008)
+                            var offset = 8
+                            while (offset < target.size) {
+                                val n = direct.read(target, offset, minOf(4096, target.size - offset))
+                                assertTrue(n > 0)
+                                offset += n
+                            }
+                            assertArrayEquals(data.copyOfRange(187, 170_187), target.copyOfRange(8, offset))
+                            assertEquals(-1, direct.read(target, 0, 1))
+                        } finally {
+                            direct.close()
+                        }
+                        try {
+                            assertEquals(playlist.length(), direct.open(DataSpec(hls.uri)))
+                            val bytes = ByteArray(7)
+                            assertEquals(7, direct.read(bytes, 0, 7))
+                            assertEquals("#EXTM3U", bytes.decodeToString())
+                        } finally {
+                            direct.close()
+                        }
+                        assertThrows(IOException::class.java) {
+                            direct.open(DataSpec.Builder().setUri(piece).setPosition(segment.length() + 1).build())
+                        }
+                        assertThrows(IOException::class.java) { direct.open(DataSpec(Uri.parse("https://example.org/test.ts"))) }
                         ParkLibrary.disconnect()
+                        assertThrows(IOException::class.java) { direct.open(DataSpec(piece)) }
                         assertThrows(IOException::class.java) { RootMedia.open(context, song.uri) }
                     }
                 }

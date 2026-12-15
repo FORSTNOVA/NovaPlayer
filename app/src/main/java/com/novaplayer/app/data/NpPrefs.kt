@@ -76,6 +76,7 @@ object NpPrefs {
     }
 
     fun pushHistory(context: Context, entry: MediaEntry) {
+        if (ParkLibrary.isPark(entry.uri)) return
         val existing = history(context).filterNot { it.uri.toString() == entry.uri.toString() }
         val next = (listOf(entry) + existing).take(30)
         val text = next.joinToString("\n") { "${it.uri}|${if (it.isVideo) 1 else 0}|${it.displayName}" }

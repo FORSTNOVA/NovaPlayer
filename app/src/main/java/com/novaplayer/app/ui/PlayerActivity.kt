@@ -136,6 +136,31 @@ internal fun Player.togglePlayback() {
     }
 }
 
+/** Reopen the local playlists at the target on out-of-buffer seeks. stop() releases the
+ * old segment loaders and timestamp adjusters while retaining the queue and playWhenReady. */
+internal fun Player.seekLocal(position: Long, reload: Boolean = false) {
+    val item = currentMediaItem
+    val hls = item != null && ParkLibrary.isHls(Uri.parse(item.mediaId))
+    val rebuild = hls && (reload || playbackState == Player.STATE_BUFFERING ||
+        position < currentPosition || position >= bufferedPosition)
+    if (rebuild) stop()
+    seekTo(position)
+    if (rebuild) prepare()
+}
+
+// A large mixed library can exceed Android's Intent transaction limit. Both activities
+// live in this process, so only a local binder reference needs to cross the activity manager.
+private class PlaybackQueue(val entries: List<MediaEntry>) : android.os.Binder()
+private const val EXTRA_QUEUE = "playback_queue"
+
+internal fun Intent.putPlaybackQueue(entries: List<MediaEntry>) {
+    if (entries.any { ParkLibrary.isPark(it.uri) }) {
+        putExtras(Bundle().apply { putBinder(EXTRA_QUEUE, PlaybackQueue(entries)) })
+    } else {
+        putParcelableArrayListExtra(PlayerActivity.EXTRA_ENTRIES, ArrayList(entries))
+    }
+}
+
 class PlayerActivity : ComponentActivity() {
 
     private var controller: MediaController? = null
@@ -163,7 +188,15 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             work.queue()
-        } else intent.getParcelableArrayListExtra(EXTRA_ENTRIES) ?: emptyList()
+        } else if (intent.hasExtra(EXTRA_QUEUE)) {
+            val queue = intent.extras?.getBinder(EXTRA_QUEUE) as? PlaybackQueue
+            if (queue == null) {
+                toast("播放队列已失效，请回到媒体库重新选择")
+                finish()
+                return
+            }
+            queue.entries
+        } else requireNotNull(intent.getParcelableArrayListExtra(EXTRA_ENTRIES))
         val startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
         val entry = entries.getOrNull(startIndex)
         currentIsVideo = entry?.isVideo ?: true
@@ -313,6 +346,7 @@ private fun PlayerScreen(
     var positionMs by remember { mutableStateOf(0L) }
     var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    var showReload by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var repeatMode by remember { mutableStateOf(Player.REPEAT_MODE_OFF) }
     var shuffleEnabled by remember { mutableStateOf(false) }
@@ -373,6 +407,7 @@ private fun PlayerScreen(
         val listener = if (c != null) {
             shuffleEnabled = c.shuffleModeEnabled
             isPlaying = c.isPlaying
+            buffering = c.playbackState == Player.STATE_BUFFERING
             // MediaController 实现了 Player，因此这里注册的是 Player.Listener
             object : Player.Listener {
                 override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -410,7 +445,8 @@ private fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    val reason = error.localizedMessage ?: error.errorCodeName
+                    buffering = false
+                    val reason = "${error.errorCodeName} · ${error.localizedMessage}"
                     val failedItem = c.currentMediaItem
                     errorMsg = if (failedItem != null && ParkLibrary.isPark(Uri.parse(failedItem.mediaId))) {
                         "HentaiPark 播放失败 · $reason。请检查下载文件是否完整并刷新作品列表。"
@@ -457,7 +493,7 @@ private fun PlayerScreen(
             val sameTrack = c.currentMediaItem?.mediaId == items[currentIndex].mediaId
             val sameQueue = sameTrack && c.mediaItemCount == items.size &&
                 items.indices.all { c.getMediaItemAt(it).mediaId == items[it].mediaId }
-            if (sameQueue && c.playerError == null) {
+            if (sameQueue && c.playerError == null && c.playbackState != Player.STATE_IDLE) {
                 positionMs = c.currentPosition
                 return@LaunchedEffect
             }
@@ -467,6 +503,15 @@ private fun PlayerScreen(
             c.repeatMode = Player.REPEAT_MODE_OFF
             c.playWhenReady = true
             c.prepare()
+        }
+    }
+
+    val localHls = currentUri != null && ParkLibrary.isHls(currentUri)
+    LaunchedEffect(currentUri, buffering, errorMsg, uiTick) {
+        showReload = false
+        if (localHls && buffering) {
+            delay(5_000)
+            showReload = true
         }
     }
 
@@ -604,7 +649,7 @@ private fun PlayerScreen(
         val duration = c.duration
         val raw = c.currentPosition + seconds * 1000L
         val target = if (duration > 0) raw.coerceIn(0L, duration) else raw.coerceAtLeast(0L)
-        c.seekTo(target)
+        c.seekLocal(target)
         positionMs = target
         seekHint = (seconds >= 0) to kotlin.math.abs(seconds)
         hintTick++
@@ -753,14 +798,23 @@ private fun PlayerScreen(
             }
         }
 
+        fun reloadHere() {
+            val c = requireNotNull(controller)
+            showReload = false
+            uiTick++
+            c.seekLocal(c.currentPosition, reload = true)
+        }
+
         // 缓冲指示
         if (buffering) {
-            CircularProgressIndicator(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(54.dp),
-                color = Color.White,
-            )
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(modifier = Modifier.size(54.dp), color = Color.White)
+                if (showReload) {
+                    TextButton(onClick = ::reloadHere, modifier = Modifier.background(Color(0xB3000000))) {
+                        Text("从当前位置重新加载分片", color = Color.White)
+                    }
+                }
+            }
         }
 
         // 错误提示
@@ -775,6 +829,7 @@ private fun PlayerScreen(
             ) {
                 Text(msg, color = Color.White)
                 Spacer(Modifier.height(12.dp))
+                if (localHls) TextButton(onClick = ::reloadHere) { Text("从当前位置重新加载分片") }
                 TextButton(onClick = { activity.finishWithPolicy() }) {
                     Text("返回列表")
                 }
@@ -998,7 +1053,7 @@ private fun PlayerScreen(
                         if (c.hasPreviousMediaItem() || c.currentPosition > 3000) {
                             c.seekToPreviousMediaItem()
                         } else {
-                            c.seekTo(0L)
+                            c.seekLocal(0L)
                         }
                         uiTick++
                     }
@@ -1044,7 +1099,7 @@ private fun PlayerScreen(
                     if (scrubbing) {
                         scrubbing = false
                         positionMs = scrubMs
-                        controller?.seekTo(scrubMs)
+                        controller?.seekLocal(scrubMs)
                         uiTick++
                     }
                 },

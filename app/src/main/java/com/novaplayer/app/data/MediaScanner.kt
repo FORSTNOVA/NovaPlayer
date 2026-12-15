@@ -85,7 +85,10 @@ object MediaScanner {
         for (child in dir.listFiles()) {
             if (out.size >= MAX_FILES) return
             when {
-                child.isDirectory -> walk(child, depth + 1, out)
+                child.isDirectory -> {
+                    val folder = requireNotNull(child.name) { "无法读取目录名 · ${child.uri}" }
+                    if (!folder.endsWith(".part.hls") && !folder.endsWith(".part.tracks")) walk(child, depth + 1, out)
+                }
                 child.isFile -> {
                     val name = child.name ?: continue
                     val isVideo = MediaTypes.video(name) ?: continue

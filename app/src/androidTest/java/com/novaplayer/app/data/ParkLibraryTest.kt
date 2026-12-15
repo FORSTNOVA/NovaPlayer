@@ -1,6 +1,8 @@
 package com.novaplayer.app.data
 
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import com.novaplayer.app.model.MediaEntry
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
@@ -82,5 +84,20 @@ class ParkLibraryTest {
         val base = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "absent-app")
         assertThrows(IOException::class.java) { ParkDatabase.read(base.path) { _, _ -> fail() } }
         assertFalse(base.exists())
+    }
+
+    @Test fun mixedLibraryDeduplicatesPathsButPreservesUnrelatedFilesAndMetadata() {
+        val song = ParkTrack("private/example/files/Music/song.wav", "Song", emptyList(), false, 42, emptyList())
+        val video = ParkTrack("shared/Movies/clip.mp4", "Clip", emptyList(), true, 99, emptyList())
+        val catalog = ParkCatalog(listOf(ParkWork("work", "Album", "Source", listOf(song, video, song))), null)
+        val copy = MediaEntry(Uri.parse("content://another/song.wav"), "Song", false)
+        val root = MediaEntry(Uri.parse("content://${RootMedia.AUTHORITY}/${song.path}"), "song", false, 42, 3000)
+        val saf = MediaEntry(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AMovies/document/primary%3AMovies%2Fclip.mp4"),
+            "clip", true, 99, 5000)
+        val library = catalog.mergedWith(listOf(copy, root, saf))
+        assertEquals(listOf(copy.uri, song.uri, video.uri), library.map { it.uri })
+        assertEquals(listOf("Song", "Album · Song", "Album · Clip"), library.map { it.displayName })
+        assertEquals(listOf(0L, 3000L, 5000L), library.map { it.durationMs })
+        assertEquals(2, catalog.mergedWith(emptyList()).size)
     }
 }

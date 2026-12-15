@@ -25,9 +25,9 @@ import java.io.IOException
 import org.json.JSONException
 
 @Composable
-internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onDisconnect: () -> Unit) {
+internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit) {
     val context = LocalContext.current.applicationContext
-    var catalog by remember { mutableStateOf(ParkLibrary.catalog) }
+    val catalog by ParkLibrary.updates.collectAsState()
     var root by remember { mutableStateOf(catalog?.root) }
     var picking by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
@@ -40,9 +40,7 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
     val library = catalog
     val selected = library?.works?.find { it.id == workId }
     fun disconnect() {
-        onDisconnect()
         ParkLibrary.disconnect()
-        catalog = null
         root = null
         error = null
     }
@@ -68,7 +66,6 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
             error = null
             try {
                 val result = ParkLibrary.refresh(context, root)
-                catalog = result
                 video = result.works.any { it.video }
                 query = ""
                 workId = null
@@ -115,7 +112,7 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
                             Icon(Icons.Default.FolderOpen, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                             Text("本机离线作品", style = MaterialTheme.typography.titleLarge)
                             Text("通过 Root 读取默认应用的下载记录，或手动选择下载根目录。手选模式不需要安装原应用，作品和分集按目录与文件名显示。")
-                            Text("目录仅在本次应用进程中保留。播放进度会保存在本机，作品不加入普通媒体库和最近播放。",
+                            Text("扫描后音视频会同时显示在首页，断开后移除。播放进度会保存在本机，不写入最近播放。",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (failure != null) Text(failure, color = MaterialTheme.colorScheme.error)
                             root?.let { Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall) }
@@ -138,6 +135,9 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
             }
             else -> {
                 val works = library.works
+                TextButton(onClick = onBack) {
+                    Text("已合并到首页 · ${library.tracks.size} 项，返回查看")
+                }
                 library.root?.let {
                     Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 8.dp))

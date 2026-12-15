@@ -12,7 +12,7 @@ import org.json.JSONObject
 
 /** 保存完整扫描结果；授权目录变化或手动刷新时重新扫描。 */
 object MediaLibraryCache {
-    private const val VERSION = 3
+    private const val VERSION = 4
 
     private fun file(context: Context) =
         AtomicFile(File(context.filesDir, "media-library.json"))
