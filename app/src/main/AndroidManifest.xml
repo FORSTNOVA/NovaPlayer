@@ -56,6 +56,12 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name=".data.RootMediaProvider"
+            android:authorities="${applicationId}.rootmedia"
+            android:exported="false"
+            android:grantUriPermissions="false" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

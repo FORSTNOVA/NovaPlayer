@@ -1,19 +1,45 @@
-# 青播播放器 NovaPlayer
+# 青播 NovaPlayer
 
-一款运行在 **Android 手机**上的本地视频 / 音频播放器。完全离线，不联网、无广告、无权限滥用，仅需授权文件夹即可扫描并播放手机里的媒体文件。
+青播是一款适用于 Android 8.0 及以上设备的离线音视频播放器。支持本地媒体库、后台播放、画中画、断点续播和音量均衡。普通播放无需 Root。
 
-> 1.0.1 已通过 Android 调试构建和 13 项现有单元测试；此版本的外部文件分享播放尚未在真机验证。
-> APK：`app/build/outputs/apk/debug/app-debug.apk`（约 22 MB，可直接传到手机安装）。
+**[下载 1.0.2 调试版 APK](https://github.com/FORSTNOVA/NovaPlayer/releases/download/v1.0.2/NovaPlayer-1.0.2-debug.apk)** · [版本说明与 SHA-256](https://github.com/FORSTNOVA/NovaPlayer/releases/tag/v1.0.2) · [历史版本](https://github.com/FORSTNOVA/NovaPlayer/releases)
 
----
+当前版本为预发行版。与本仓库 1.0.1 调试版的包名和签名一致，可直接尝试覆盖安装。
+
+## 如何添加媒体
+
+| 你想播放的内容 | 操作 | 是否需要 Root |
+| --- | --- | --- |
+| 手机或 SD 卡上的普通文件夹 | 点首页文件夹图标，用系统选择器授权目录 | 否 |
+| 文件管理器或其他应用里的单个文件 | 在来源应用点「打开方式」或「分享」，选择青播 | 否，来源应用需授予读取权限 |
+| 其他应用的 `Android/data` 或私有目录 | 点首页「⋯ → 添加 Root 目录」 | 是 |
+
+### 添加 Root 目录
+
+1. 在空媒体库点「添加 Root 目录」，已有媒体时从右上角「⋯」进入。
+2. 选择 **Android/data** 或 **应用私有数据**。前者对应当前用户内部共享存储的 `Android/data`，后者对应 `/data/user/<用户编号>`，主用户通常为 `/data/user/0`。
+3. 在 Root 管理器中允许青播使用 `su`。按包名搜索目标应用，进入应用目录或具体的媒体子文件夹。
+4. 点「添加此目录」。青播会递归扫描其中的音视频。可重复添加多个目录，之后从媒体库点播或加入播放列表。
+
+**访问范围**　Root 管理器授予的是应用级权限。青播通过内部只读接口按需读取文件，不整段复制媒体，不跟随符号链接。请只选择有权访问的内容。目录、文件名和播放记录会保存在青播的应用数据中。
+
+**更新与移除**　文件变化后点「⋯ → 重新扫描」。在「⋯ → 管理已授权文件夹」中移除目录不会删除原文件，也不会清空历史和播放列表。已经打开的文件可以继续播放。移除后，未被其他已选目录覆盖的文件需重新添加目录才能再次打开。
+
+| 遇到的情况 | 处理方法 |
+| --- | --- |
+| Root 连接失败 | 检查 Root 管理器中青播的授权，点「重试」或返回媒体库重新扫描。ADB 拥有 Root 权限不代表青播已获授权。 |
+| 目录里有缓存却扫不到视频 | 扫描按扩展名识别媒体。无扩展名文件、应用专用分片和加密缓存不能直接作为普通音视频播放。 |
+| 扫描范围过大 | 选择更具体的子目录。Root 扫描最多向下遍历 14 层，媒体库上限为 4,000 项。 |
+| 设备没有 Root | 使用普通文件夹或单文件分享，也可先从来源应用导出到 `Movies` 或 `Music`。 |
 
 ## 功能特性
 
 | 模块 | 说明 |
 | --- | --- |
 | 媒体库 | 通过系统文件夹选择器一次性授权目录（可授权多个，支持 SD 卡与内部存储），自动递归扫描目录及子目录 |
+| Root 媒体 | 可选，按包名添加应用数据目录及其子目录，与普通媒体共用搜索、排序、播放列表和播放控制 |
 | 媒体库缓存 | 扫描结果（含时长、大小）持久化保存，重启直接恢复；首次使用、授权目录变化或手动重新扫描时更新，先显示列表再解析时长 |
-| 列表缩略图 | 视频自动截取**首帧**、音乐读取**内嵌封面**，带内存 LRU 缓存与并发控制，滚动流畅 |
+| 列表缩略图 | 视频自动截取关键帧、音乐读取**内嵌封面**，带内存 LRU 缓存与并发控制，滚动流畅 |
 | 分类浏览 | 全部 / 视频 / 音乐支持按名称、修改时间、文件大小、时长升降序排列，分别记住选择；搜索沿用当前顺序 |
 | 名称排序 | 默认按名称升序，中文使用系统拼音排序，英文忽略大小写，连续数字按数值比较，例如第 2 集排在第 10 集前。时间、大小或时长未知时排在已知值之后 |
 | 播放能力 | 视频：MP4 / MKV / WEBM / MOV / AVI / TS 等；音乐：MP3 / FLAC / WAV / M4A / OGG / AAC / OPUS 等 |
@@ -39,83 +65,7 @@
 
 ---
 
-## 技术栈与版本
-
-| 组件 | 版本（已验证） |
-| --- | --- |
-| Android Gradle Plugin | 9.3.0（你当前 Android Studio 支持的最高版本） |
-| Gradle（wrapper 已内置） | 9.7.1 |
-| Kotlin（AGP 9 内置支持） | 2.4.20 |
-| Jetpack Compose BOM | 2026.08.00 |
-| AndroidX Media3 | 1.11.0 |
-| compileSdk / targetSdk | 37 |
-| minSdk | 26（Android 8.0） |
-
-架构：`Kotlin` + `Jetpack Compose (Material3)` + `AndroidX Media3 (ExoPlayer + MediaSession)` + SAF 文件访问。
-
-玻璃效果使用 [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) 2.0.0（Apache-2.0）。`ui/Glass.kt` 绘制渐变背景与波纹，固定控件采样背景并应用模糊和折射。列表行和视频浮层只使用半透明填充与描边。实际特效取决于设备的图形 API 支持。
-
-> ⚠️ **维护须知（AGP 9 变化）**：AGP 9.0 起 Kotlin 支持已内置，**不要再添加 `org.jetbrains.kotlin.android`（kotlin-android）插件**，否则构建会失败；Kotlin 编译参数请使用 `kotlin { compilerOptions { } }`，而非已废弃的 `android.kotlinOptions {}`。
-
----
-
-## 项目结构
-
-```
-.
-├── settings.gradle.kts / build.gradle.kts / gradle.properties
-├── gradle/libs.versions.toml         # 依赖版本目录
-├── gradlew / gradlew.bat             # Gradle wrapper（已包含 jar）
-└── app/src/main/
-    ├── AndroidManifest.xml           # 权限、Activity、后台播放服务声明
-    ├── res/                          # 主题、图标、字符串
-    └── java/com/novaplayer/app/
-        ├── ui/MainActivity.kt        # 媒体库：授权文件夹、扫描、分类、历史
-        ├── ui/PlayerActivity.kt      # 播放界面：进度、手势、倍速、循环/随机、全屏
-        ├── ui/Theme.kt               # Material3 深色主题
-        ├── playback/PlaybackService.kt   # ExoPlayer 后台服务 + 通知栏 + 断点续播
-        ├── data/MediaScanner.kt      # SAF 递归扫描 + 时长解析
-        ├── data/NpPrefs.kt           # 授权目录 / 历史 / 进度存储
-        ├── model/MediaEntry.kt       # 媒体数据模型
-        └── util/Format.kt            # 时长、容量格式化
-```
-
----
-
-## 如何构建
-
-### 方式 A：Android Studio（推荐）
-
-1. `File` → `Open`，选择本项目文件夹
-2. 等待 Gradle 同步（依赖已在本机缓存，通常很快）
-3. 连上手机点 ▶ Run，或 `Build` → `Build APK(s)`
-
-### 方式 B：命令行
-
-需 JDK 17 以上（你本机 Android Studio 自带 JDK 25 可用）：
-
-```powershell
-# 设置 JDK（若系统未配置 JAVA_HOME）
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-
-# 构建调试版 APK
-.\gradlew.bat assembleDebug
-
-# 产物
-app\build\outputs\apk\debug\app-debug.apk
-```
-
-Gradle Wrapper 需从 Gradle 官方站点下载所需版本。首次构建请先安装所需 Android SDK。
-
----
-
 ## 使用说明
-
-1. 首次打开点右上角 **文件夹图标**，选择包含视频 / 音乐的目录（如 `Movies`、`DCIM`、`Music`、`Download`，也可选整个 SD 卡）
-2. 授权后自动扫描并展示媒体列表，可用「全部 / 视频 / 音乐」筛选
-3. 点任意文件开始播放；点顶栏「⋯」可重新扫描、管理已授权文件夹、清空历史
-4. 播放音乐后按 Home 或锁屏，音乐继续播放并出现在通知栏；播放视频时点右下角按钮可横屏沉浸观看
-5. 再次打开上次看过的视频，会从上次位置继续播放
 
 媒体库会记住上次扫描结果，日常启动无需重新遍历文件夹。新增、删除或替换媒体文件后，点右上角「⋯ → 重新扫描」更新列表；添加或移除授权目录会自动重新扫描。重新扫描期间保留现有列表。
 
@@ -133,20 +83,18 @@ Gradle Wrapper 需从 Gradle 官方站点下载所需版本。首次构建请先
 | 拖动进度条 | 实时显示该时刻画面预览 + 时间，松手跳转到该位置 |
 | 点倍速按钮 | 0.5x → 0.75x → 1x → 1.25x → 1.5x → 2x 循环 |
 | 点循环按钮 | 顺序 → 单曲 → 列表 循环切换 |
-| 点 ⏱ 定时按钮 | 选择 15 / 30 / 45 / 60 / 90 分钟后自动停止播放 |
+| 点 ⏱ 定时按钮 | 选择 15 / 30 / 45 / 60 / 90 分钟后自动暂停播放 |
 
 ### 从其他应用打开文件
 
 在文件管理器或源应用里选中一个音频／视频，使用「打开方式」或「分享」并选择青播。只有来源应用把该文件作为带读取授权的 `content://` 分享时才能播放。此方式不扫描目录、不复制文件，也不把临时授权保存到媒体库或最近播放。系统撤回授权后如需再看，请重新分享。
-
-Android 11 起，普通应用无法用系统目录选择器添加其他应用的 `Android/data`。若来源不提供可读的分享，可先用来源应用导出媒体到 `Movies` 或 `Music`，再在青播添加该文件夹。
 
 ### 搜索文件
 
 媒体库顶部分类标签下方就是搜索框，**输入即实时过滤**（不区分大小写，匹配文件名任意位置）：
 
 - 配合分类使用：先切到「视频」或「音乐」，再输入关键词，只在该类中查找
-- 点输入框右侧 **✕** 一键清空；搜索时会自动隐藏「最近播放」区域
+- 点输入框右侧 **✕** 一键清空
 - 无匹配结果时会提示「没有找到包含「xxx」的文件」
 
 ### 播放列表
@@ -181,7 +129,7 @@ Android 11 起，普通应用无法用系统目录选择器添加其他应用的
 ### 文字大小
 
 媒体库右上角 **⋮** → 「列表文字大小」→ 选择 小 / 标准 / 大 / 超大，即时生效。
-选「大」或「超大」后，过长的文件名会换行显示（最多 3 行），不再被截断。
+选「大」或「超大」后，过长的文件名会换行显示（最多 3 行）。
 
 ### 迷你播放条
 
@@ -210,9 +158,56 @@ Android 11 起，普通应用无法用系统目录选择器添加其他应用的
 **Q3：个别视频没有声音或打不开？**
 多为该文件的音频编码较冷门（DTS / 杜比 / 特殊 PCM），手机硬件解码器不支持，属正常现象；主流 H.264 / H.265 + AAC / MP3 均可正常播放。
 
-**Q4：构建时报 “kotlin-android 插件不再需要”？**
-这是 AGP 9 的行为，已从配置中移除该插件；若自行编辑过 `app/build.gradle.kts`，请勿重新添加。
-
-**Q5：华为 / 荣耀手机上界面两侧有黑边、显示不满屏？**
+**Q4：华为 / 荣耀手机上界面两侧有黑边、显示不满屏？**
 应用已在 Manifest 声明支持全面屏任意宽高比（`android.max_aspect=3.0`、`resizeableActivity=true`）。
 若个别机型仍触发兼容模式，请到系统「设置 → 显示和亮度 → **全屏显示**」中找到「青播」并打开开关后重进应用。
+
+---
+
+## 技术栈与版本
+
+| 组件 | 版本 |
+| --- | --- |
+| Android Gradle Plugin | 9.4.1 |
+| Gradle（wrapper 已内置） | 9.7.1 |
+| Kotlin（AGP 9 内置支持） | 2.4.20 |
+| Jetpack Compose BOM | 2026.08.00 |
+| AndroidX Media3 | 1.11.0 |
+| compileSdk / targetSdk | 37 |
+| minSdk | 26（Android 8.0） |
+
+架构：`Kotlin` + `Jetpack Compose (Material3)` + `AndroidX Media3 (ExoPlayer + MediaSession)` + SAF 文件访问。Root 媒体通过非导出的 ContentProvider 提供可跳转的只读文件描述符。
+
+玻璃效果使用 [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) 2.0.0（Apache-2.0）。`ui/Glass.kt` 绘制渐变背景与波纹，固定控件采样背景并应用模糊和折射。列表行和视频浮层只使用半透明填充与描边。实际特效取决于设备的图形 API 支持。
+
+## 构建与测试
+
+使用 JDK 17 或更高版本、Android SDK 37 和仓库自带的 Gradle Wrapper。首次构建需下载 Gradle 和项目依赖。可以用 Android Studio 打开项目根目录，也可以在 Windows PowerShell 中运行以下命令。
+
+```powershell
+.\gradlew.bat assembleDebug testDebugUnitTest
+
+# 已连接测试设备或启动模拟器后运行
+.\gradlew.bat connectedDebugAndroidTest
+```
+
+macOS 和 Linux 使用 `./gradlew`。调试 APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。项目使用 AGP 内置 Kotlin，无需额外应用 `org.jetbrains.kotlin.android` 插件。
+
+### 1.0.2 验证范围
+
+- 13 项 JVM 单元测试全部通过。Android 16 模拟器上 13 项设备测试通过 11 项，包含 2 项新增的 Root 媒体测试。
+- 另用模拟器的调试 Root 进程验证了两类目录的 MP4 随机读取、缩略图、拖动预览和连续播放。尚未在已 Root 的真机上验证授权流程。
+- 两项原有响度放大测试超时。模拟器日志显示所用的 `DynamicsProcessing` 模式不可用。
+
+### 主要代码
+
+以下路径均位于 [应用源码目录](app/src/main/java/com/novaplayer/app)。
+
+| 位置 | 作用 |
+| --- | --- |
+| `ui/MainActivity.kt`、`ui/RootFolderPicker.kt` | 媒体库、授权目录管理和 Root 目录选择 |
+| `ui/PlayerActivity.kt`、`ui/ExternalMediaActivity.kt` | 播放界面、手势和外部分享入口 |
+| `data/MediaScanner.kt`、`data/MediaLibraryCache.kt` | 递归扫描、时长解析和媒体库缓存 |
+| `data/RootMedia.kt`、`data/RootWorker.kt`、`data/RootMediaProvider.kt` | 路径授权、只读文件访问和随机读取 |
+| `playback/PlaybackService.kt`、`playback/LoudnessNormalization.kt` | 后台播放、定时暂停和响度处理 |
+| `data/NpPrefs.kt` | 目录、历史、播放进度和用户设置 |

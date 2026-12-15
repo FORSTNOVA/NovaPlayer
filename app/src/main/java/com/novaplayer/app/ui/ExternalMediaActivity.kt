@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.novaplayer.app.model.MediaEntry
+import com.novaplayer.app.data.RootMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,5 +80,5 @@ internal fun externalMediaUri(incoming: Intent): Uri? {
     } catch (_: RuntimeException) {
         null
     }
-    return uri?.takeIf { it.scheme == "content" && !it.authority.isNullOrBlank() }
+    return uri?.takeIf { it.scheme == "content" && !it.authority.isNullOrBlank() && !RootMedia.isRoot(it) }
 }

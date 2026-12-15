@@ -10,6 +10,7 @@ import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -114,6 +115,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
 import com.novaplayer.app.data.FramePreviewer
+import com.novaplayer.app.data.RootMedia
 import com.novaplayer.app.data.NpPrefs
 import com.novaplayer.app.model.MediaEntry
 import com.novaplayer.app.playback.PlaybackService
@@ -378,7 +380,11 @@ private fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    errorMsg = "播放失败：" + (error.localizedMessage ?: error.errorCodeName)
+                    val reason = error.localizedMessage ?: error.errorCodeName
+                    val failedItem = c.currentMediaItem
+                    errorMsg = if (failedItem != null && RootMedia.isRoot(Uri.parse(failedItem.mediaId))) {
+                        "Root 媒体播放失败 · $reason。请检查授权和文件，返回媒体库重新扫描。"
+                    } else "播放失败：$reason"
                     isPlaying = false
                 }
             }.also { c.addListener(it) }
@@ -419,7 +425,7 @@ private fun PlayerScreen(
             val sameTrack = c.currentMediaItem?.mediaId == items[currentIndex].mediaId
             val sameQueue = sameTrack && c.mediaItemCount == items.size &&
                 items.indices.all { c.getMediaItemAt(it).mediaId == items[it].mediaId }
-            if (sameQueue) return@LaunchedEffect
+            if (sameQueue && c.playerError == null) return@LaunchedEffect
             val startMs = if (sameTrack) c.currentPosition else 0L
             c.setMediaItems(items, currentIndex, startMs)
             c.shuffleModeEnabled = false

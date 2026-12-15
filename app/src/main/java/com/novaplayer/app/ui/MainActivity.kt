@@ -69,6 +69,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,6 +96,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.novaplayer.app.R
 import com.novaplayer.app.data.MediaScanner
+import com.novaplayer.app.data.RootMedia
 import com.novaplayer.app.data.MediaLibraryCache
 import com.novaplayer.app.data.NpPrefs
 import com.novaplayer.app.data.ThumbnailLoader
@@ -107,6 +109,8 @@ import com.novaplayer.app.util.formatDuration
 import com.novaplayer.app.playback.PlaybackService
 import com.novaplayer.app.util.toast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
 class MainActivity : ComponentActivity() {
@@ -143,6 +147,9 @@ private fun LibraryScreen() {
     var tabIndex by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showRootDialog by remember { mutableStateOf(false) }
+    var showRootPicker by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    val authorizationFailure by RootMedia.authorizationFailure.collectAsState()
     var refreshKey by remember { mutableStateOf(0) }
     var playlists by remember { mutableStateOf(NpPrefs.playlists(appContext)) }
     var currentPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -255,12 +262,14 @@ private fun LibraryScreen() {
     // 优先恢复持久化媒体库；仅无缓存、授权目录变化或手动刷新时扫描。
     LaunchedEffect(rootUris, refreshKey) {
         loading = true
+        scanError = null
         if (rootUris.isEmpty()) {
             items = emptyList()
             loading = false
             return@LaunchedEffect
         }
         try {
+            if (refreshKey != 0) withContext(Dispatchers.IO) { RootMedia.retryAuthorization() }
             val cached = if (refreshKey == 0) {
                 MediaLibraryCache.load(appContext, rootUris)
             } else null
@@ -281,7 +290,8 @@ private fun LibraryScreen() {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            appContext.toast("媒体库更新失败，请重新扫描：${error.localizedMessage ?: "未知错误"}")
+            Log.e("MediaLibrary", "媒体库更新失败", error)
+            scanError = "媒体库更新失败 · ${error.localizedMessage}"
         } finally {
             loading = false
         }
@@ -399,6 +409,7 @@ private fun LibraryScreen() {
                     audioCount = items.count { !it.isVideo },
                     onAddFolder = { pickFolder.launch(null) },
                     onManageRoots = { showRootDialog = true },
+                    onRootFolder = { showRootPicker = true },
                     onHistory = { showHistory = true },
                     onTextSize = { showTextSizeDialog = true },
                     onRefresh = {
@@ -406,6 +417,13 @@ private fun LibraryScreen() {
                         refreshKey++
                     },
                 )
+                if (scanError != null) {
+                    Text(requireNotNull(scanError), Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
+                } else if (rootUris.any { RootMedia.isRoot(Uri.parse(it)) }) {
+                    authorizationFailure?.let {
+                        Text(requireNotNull(it.message), Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 if (loading && items.isNotEmpty()) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -509,7 +527,7 @@ private fun LibraryScreen() {
                         }
                         items.isEmpty() -> {
                             Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                                EmptyLibrary(onAddFolder = { pickFolder.launch(null) })
+                                EmptyLibrary(onAddFolder = { pickFolder.launch(null) }, onRootFolder = { showRootPicker = true })
                             }
                         }
                         else -> {
@@ -554,9 +572,20 @@ private fun LibraryScreen() {
         }
     }
 
+    if (showRootPicker) {
+        RootFolderPicker(
+            onClose = { showRootPicker = false },
+            onAdd = { folder ->
+                NpPrefs.addRoot(appContext, folder.toString())
+                rootUris = NpPrefs.roots(appContext)
+                showRootPicker = false
+                refreshKey++
+            },
+        )
+    }
+
     if (showRootDialog) {
         RootManageDialog(
-            appContext = appContext,
             roots = rootUris,
             onClose = { showRootDialog = false },
             onAdd = {
@@ -566,6 +595,9 @@ private fun LibraryScreen() {
             onRemove = { uriString ->
                 NpPrefs.removeRoot(appContext, uriString)
                 rootUris = NpPrefs.roots(appContext)
+                if (RootMedia.isRoot(Uri.parse(uriString))) {
+                    items = items.filterNot { it.uri.toString().startsWith("$uriString/") }
+                }
                 showRootDialog = false
             },
         )
@@ -614,6 +646,7 @@ private fun Header(
     audioCount: Int,
     onAddFolder: () -> Unit,
     onManageRoots: () -> Unit,
+    onRootFolder: () -> Unit,
     onHistory: () -> Unit,
     onTextSize: () -> Unit,
     onRefresh: () -> Unit,
@@ -658,6 +691,13 @@ private fun Header(
                     onClick = {
                         showMenu = false
                         onRefresh()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("添加 Root 目录") },
+                    onClick = {
+                        showMenu = false
+                        onRootFolder()
                     },
                 )
                 DropdownMenuItem(
@@ -750,7 +790,7 @@ private fun FilterPill(
 }
 
 @Composable
-private fun EmptyLibrary(onAddFolder: () -> Unit) {
+private fun EmptyLibrary(onAddFolder: () -> Unit, onRootFolder: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -781,6 +821,7 @@ private fun EmptyLibrary(onAddFolder: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("选择文件夹")
         }
+        TextButton(onClick = onRootFolder) { Text("添加 Root 目录") }
     }
 }
 
@@ -965,7 +1006,6 @@ private fun LibraryRow(
 
 @Composable
 private fun RootManageDialog(
-    appContext: Context,
     roots: List<String>,
     onClose: () -> Unit,
     onAdd: () -> Unit,
@@ -978,7 +1018,7 @@ private fun RootManageDialog(
             if (roots.isEmpty()) {
                 Text("还没有授权任何文件夹")
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     roots.forEach { uriString ->
                         Row(
                             modifier = Modifier
@@ -994,11 +1034,12 @@ private fun RootManageDialog(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.width(10.dp))
+                            val uri = Uri.parse(uriString)
                             Text(
-                                uriString.let { runCatching { Uri.decode(it.substringAfterLast('/')) }
-                                    .getOrDefault(it) },
+                                if (RootMedia.isRoot(uri)) "Root · ${RootMedia.label(uri)}"
+                                else Uri.decode(uriString.substringAfterLast('/')),
                                 modifier = Modifier.weight(1f),
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
