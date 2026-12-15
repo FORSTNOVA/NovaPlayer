@@ -402,6 +402,7 @@ private fun PlayerScreen(
                         activity.onIsVideoChanged(video)
                     }
                     // 断点恢复由后台服务处理，这里仅重置进度显示
+                    scrubbing = false
                     positionMs = 0L
                     if (recordHistory && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && entry != null) {
                         NpPrefs.pushHistory(context, entry)
@@ -547,8 +548,8 @@ private fun PlayerScreen(
     }
 
     // ---------- 控制条自动隐藏 ----------
-    LaunchedEffect(isPlaying, isVideo, controlsVisible, uiTick) {
-        if (isPlaying && isVideo && controlsVisible) {
+    LaunchedEffect(isPlaying, isVideo, controlsVisible, scrubbing, uiTick) {
+        if (isPlaying && isVideo && controlsVisible && !scrubbing) {
             delay(3500)
             controlsVisible = false
         }
@@ -1034,16 +1035,18 @@ private fun PlayerScreen(
                         uiTick++
                     }
                 },
-                onScrubStart = {
+                onScrubMove = { ms ->
                     scrubbing = true
-                    scrubMs = positionMs
+                    scrubMs = ms
                 },
-                onScrubMove = { ms -> scrubMs = ms },
-                onScrubEnd = { ms ->
-                    scrubbing = false
-                    positionMs = ms
-                    controller?.seekTo(ms)
-                    uiTick++
+                onScrubEnd = {
+                    // 点按可能在同一帧内完成，松手时直接读取本次手势写入的位置。
+                    if (scrubbing) {
+                        scrubbing = false
+                        positionMs = scrubMs
+                        controller?.seekTo(scrubMs)
+                        uiTick++
+                    }
                 },
             )
         }
@@ -1112,9 +1115,8 @@ private fun BottomControls(
     onRepeatClick: () -> Unit,
     onShuffleClick: () -> Unit,
     onSpeedClick: () -> Unit,
-    onScrubStart: () -> Unit,
     onScrubMove: (Long) -> Unit,
-    onScrubEnd: (Long) -> Unit,
+    onScrubEnd: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1130,13 +1132,8 @@ private fun BottomControls(
 
         Slider(
             value = sliderValue,
-            onValueChange = { v ->
-                onScrubStart()
-                onScrubMove((v * duration).toLong())
-            },
-            onValueChangeFinished = {
-                onScrubEnd(scrubMs)
-            },
+            onValueChange = { v -> onScrubMove((v * duration).toLong()) },
+            onValueChangeFinished = onScrubEnd,
             enabled = duration > 0,
             modifier = Modifier
                 .fillMaxWidth()
