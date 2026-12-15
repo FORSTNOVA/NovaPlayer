@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
+internal fun RootFolderPicker(onClose: () -> Unit, park: Boolean = false, onAdd: (Uri) -> Unit) {
     val context = LocalContext.current.applicationContext
     var folder by remember { mutableStateOf<Uri?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -28,10 +28,12 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
     var children by remember(current, attempt) { mutableStateOf<List<RootItem>?>(null) }
     var error by remember(current, attempt) { mutableStateOf<String?>(null) }
     var query by remember(current) { mutableStateOf("") }
-    val canAdd = current != null && current.pathSegments.size >= 2
+    val inside = current != null && current.pathSegments.size >= 2
+    val packageLevel = park && current != null && current.pathSegments.size == 2 &&
+        current.pathSegments.first() != "shared"
 
     fun up() {
-        folder = if (canAdd) {
+        folder = if (inside) {
             val parts = requireNotNull(current).pathSegments.dropLast(1)
             Uri.Builder().scheme("content").authority(RootMedia.AUTHORITY)
                 .apply { parts.forEach { appendPath(it) } }.build()
@@ -43,7 +45,7 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
             try {
                 children = withContext(Dispatchers.IO) {
                     RootMedia.retryAuthorization()
-                    RootMedia.list(context, current)
+                    RootMedia.list(context, current, park)
                 }
             } catch (e: IOException) {
                 error = requireNotNull(e.message)
@@ -52,12 +54,19 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
     }
     AlertDialog(
         onDismissRequest = { if (current == null) onClose() else up() },
-        title = { Text("添加 Root 目录") },
+        title = { Text(if (park) "选择下载根目录" else "添加 Root 目录") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (current == null) {
-                    Text("需要在 Root 管理器中授权青播。选择应用或子目录后，只读扫描其中的音视频。")
-                    Text("目录和媒体名称会保存在本机。仅选择你有权访问的内容。", style = MaterialTheme.typography.bodySmall)
+                    if (park) {
+                        Text("通过 Root 选择应用的 files 目录，或存放 HentaiPark 下载的文件夹。仅扫描所选目录及其子目录。")
+                        OutlinedButton(onClick = { folder = RootMedia.shared }, Modifier.fillMaxWidth()) {
+                            Text("内部存储 · 自定义下载目录")
+                        }
+                    } else {
+                        Text("需要在 Root 管理器中授权青播。选择应用或子目录后，只读扫描其中的音视频。")
+                        Text("目录和媒体名称会保存在本机。仅选择你有权访问的内容。", style = MaterialTheme.typography.bodySmall)
+                    }
                     OutlinedButton(onClick = { folder = RootMedia.external }, Modifier.fillMaxWidth()) {
                         Text("Android/data")
                     }
@@ -65,7 +74,8 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
                         Text("应用私有数据 · /data/user")
                     }
                 } else {
-                    Text(RootMedia.label(current), style = MaterialTheme.typography.bodySmall)
+                    Text(RootMedia.label(current), style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     val list = children
                     val failure = error
                     when {
@@ -80,7 +90,8 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
                         else -> {
                             val folders = remember(list) { list.filter { it.directory }.sortedBy { it.name.lowercase() } }
                             val visible = folders.filter { it.name.contains(query.trim(), ignoreCase = true) }
-                            if (canAdd) Text("本层有 ${list.size - folders.size} 个媒体文件，添加时包含子目录。")
+                            if (inside && !park) Text("本层有 ${list.size - folders.size} 个媒体文件，添加时包含子目录。")
+                            if (inside && park && !packageLevel) Text("扫描此目录及其子目录，保留原始下载结构。")
                             if (folders.isNotEmpty()) {
                                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
                                     singleLine = true, placeholder = { Text("搜索包名或文件夹") })
@@ -105,8 +116,8 @@ internal fun RootFolderPicker(onClose: () -> Unit, onAdd: (Uri) -> Unit) {
             }
         },
         confirmButton = {
-            if (canAdd && children != null) {
-                TextButton(onClick = { onAdd(requireNotNull(current)) }) { Text("添加此目录") }
+            if (inside && children != null && !packageLevel) {
+                TextButton(onClick = { onAdd(requireNotNull(current)) }) { Text(if (park) "扫描此目录" else "添加此目录") }
             }
         },
         dismissButton = {

@@ -2,17 +2,42 @@
 
 青播是一款适用于 Android 8.0 及以上设备的离线音视频播放器。支持本地媒体库、后台播放、画中画、断点续播和音量均衡。普通播放无需 Root。
 
-**[下载 1.0.3 调试版 APK](https://github.com/FORSTNOVA/NovaPlayer/releases/download/v1.0.3/NovaPlayer-1.0.3-debug.apk)** · [版本说明与 SHA-256](https://github.com/FORSTNOVA/NovaPlayer/releases/tag/v1.0.3) · [历史版本](https://github.com/FORSTNOVA/NovaPlayer/releases)
+**[下载 1.0.4 调试版 APK](https://github.com/FORSTNOVA/NovaPlayer/releases/download/v1.0.4/NovaPlayer-1.0.4-debug.apk)** · [版本说明与 SHA-256](https://github.com/FORSTNOVA/NovaPlayer/releases/tag/v1.0.4) · [历史版本](https://github.com/FORSTNOVA/NovaPlayer/releases)
 
-1.0.3 是调试预发行版，新增 HentaiPark 离线媒体库，支持按作品浏览、本地 HLS 播放和同步字幕。与本仓库发布的 1.0.2 调试版包名和签名一致，可直接覆盖安装。
+**1.0.4 调试预发行版**新增[手动选择下载根目录](#手动选择下载根目录)。找不到 HentaiPark 默认目录时，青播会显示缺失的路径，不再误报「未安装」。本版与仓库发布的 1.0.3 调试版包名和签名一致，可直接覆盖安装。
 
 ## HentaiPark 离线媒体库
 
-1. 在空媒体库点「HentaiPark 媒体库」，已有媒体时点右上角「⋯ → HentaiPark 媒体库」。
-2. 点「通过 Root 读取下载」，在 Root 管理器中允许青播使用 `su`。青播只读查询当前用户的 `com.hentaipark.hentai_park` 下载记录，根据任务记录的实际路径读取离线清单。
-3. 切换「视频」或「音声」，按作品名、来源或音轨名搜索。进入作品后可以逐层浏览目录，点单集或音轨从该项起按清单顺序播放，也可点「播放整部作品」。
-4. 音轨有关联的 LRC、SRT 或 WebVTT 字幕时，默认显示第一条。点播放页顶部的字幕图标可以切换或关闭。
-5. 新增、移动或删除下载后，回到作品列表点刷新。点「断开」停止专用媒体库播放并清除本次索引。青播不将作品写入普通媒体库或最近播放，但会记住播放进度。系统级 Root 授权需要在 Root 管理器中撤销。
+在空媒体库点「HentaiPark 媒体库」，已有媒体时点右上角「⋯ → HentaiPark 媒体库」。以下两种读取方式都需要在 Root 管理器中允许青播使用 `su`。
+
+### 手动选择下载根目录
+
+包名不同、下载已迁移或只保留了原始下载文件夹时，直接点「手动选择下载根目录」。自动读取失败后也可在同一页手选。手选模式无需安装来源应用，不读取其数据库。
+
+1. 选择「Android/data」或「应用私有数据」，搜索实际包名，进入 `files` 或其中的下载文件夹。自定义下载路径请选择「内部存储」下的对应文件夹。
+2. 点「扫描此目录」。可以选择整个下载根目录，也可以进入某个作品或章节再扫描。请保留原有的「来源哈希 / 作品哈希」两层目录、`bundle.json` 和 HLS 分片目录。
+3. 点刷新可重扫本次所选路径。点右上角文件夹图标可以更换目录，确认扫描新目录时会断开旧媒体库。断开或退出应用进程后需要重新选择。
+
+**选哪一层？** 例如下载目录中有以下文件，可直接选 `downloads`，也可选其中一个作品目录。不要单独选 HLS 分片。
+
+```text
+downloads/
+└── <来源哈希>/
+    ├── <音声作品哈希>/<章节哈希>/bundle.json
+    └── <视频作品哈希>/episode_<章节哈希>/video_720p.m3u8
+```
+
+手选模式保留完整清单内的音轨名、子目录、顺序和关联字幕。视频通过 `video_数字p.扩展名` 识别。没有下载数据库时，作品与分集用目录标识或文件名区分，按路径排列，无法还原原始剧集顺序或确认视频任务状态。若提示找不到离线音视频，请检查下载目录层级。普通音视频文件夹可使用「添加 Root 目录」。
+
+### 自动读取下载记录
+
+点「通过 Root 读取下载」。青播只读查询当前用户的 `com.hentaipark.hentai_park` 下载记录，根据任务记录的实际路径读取离线清单，并按原始章节顺序列出已完成的下载。
+
+### 浏览与播放
+
+1. 切换「视频」或「音声」，按作品名、来源或音轨名搜索。进入作品后可以逐层浏览目录，点单集或音轨从该项起按列表顺序播放，也可点「播放整部作品」。
+2. 音轨有关联的 LRC、SRT 或 WebVTT 字幕时，默认显示第一条。点播放页顶部的字幕图标可以切换或关闭。
+3. 新增、移动或删除下载后，回到作品列表点刷新。点「断开」停止专用媒体库播放并清除本次索引。青播不将作品写入普通媒体库或最近播放，但会记住播放进度。系统级 Root 授权需要在 Root 管理器中撤销。
 
 支持 [HentaiPark](https://github.com/twobirdsfly/Hentai-Park) 0.15.6 与 0.17.1 源码中的下载结构，读取 `download_tasks` 已完成章节和 `bundle.json` 音轨目录。支持当前用户的应用私有目录、应用专属外部目录和内部共享存储的自定义下载目录。暂不支持可移除存储卡、跨用户目录、直播录制、加密播放清单和远程资源。音视频不会整段复制到青播。
 
@@ -25,7 +50,7 @@
 | 手机或 SD 卡上的普通文件夹 | 点首页文件夹图标，用系统选择器授权目录 | 否 |
 | 文件管理器或其他应用里的单个文件 | 在来源应用点「打开方式」或「分享」，选择青播 | 否，来源应用需授予读取权限 |
 | 其他应用的 `Android/data` 或私有目录 | 点首页「⋯ → 添加 Root 目录」 | 是 |
-| HentaiPark 已完成的离线作品 | 点「⋯ → HentaiPark 媒体库」 | 是 |
+| HentaiPark 离线作品 | 点「⋯ → HentaiPark 媒体库」，选择自动读取或手动选择下载根目录 | 是 |
 
 ### 添加 Root 目录
 
@@ -51,7 +76,7 @@
 | --- | --- |
 | 媒体库 | 通过系统文件夹选择器一次性授权目录（可授权多个，支持 SD 卡与内部存储），自动递归扫描目录及子目录 |
 | Root 媒体 | 可选，按包名添加应用数据目录及其子目录，与普通媒体共用搜索、排序、播放列表和播放控制 |
-| HentaiPark 离线媒体库 | 通过 Root 读取已完成的下载，按作品、分集和音轨浏览，支持本地 HLS 和 LRC、SRT、WebVTT 字幕 |
+| HentaiPark 离线媒体库 | 自动读取下载记录或手动扫描下载目录，按作品、分集和音轨浏览，支持本地 HLS 和 LRC、SRT、WebVTT 字幕 |
 | 媒体库缓存 | 扫描结果（含时长、大小）持久化保存，重启直接恢复；首次使用、授权目录变化或手动重新扫描时更新，先显示列表再解析时长 |
 | 列表缩略图 | 视频自动截取关键帧、音乐读取**内嵌封面**，带内存 LRU 缓存与并发控制，滚动流畅 |
 | 分类浏览 | 全部 / 视频 / 音乐支持按名称、修改时间、文件大小、时长升降序排列，分别记住选择；搜索沿用当前顺序 |
@@ -207,6 +232,11 @@
 
 macOS 和 Linux 使用 `./gradlew`。调试 APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。项目使用 AGP 内置 Kotlin，无需额外应用 `org.jetbrains.kotlin.android` 插件。
 
+### 1.0.4 验证范围
+
+- 21 项 JVM 单元测试全部通过。Android 16 模拟器上运行的 6 项媒体读取测试全部通过，覆盖目录范围校验、手选目录、音轨、字幕和 HLS 分片读取。
+- 在模拟器中使用自建目录和音频样本，从默认目录缺失提示进入手选流程，验证了刷新和播放。尚未验证已 Root 真机的授权和实际下载，本次未重跑完整设备测试套件。
+
 ### 1.0.3 验证范围
 
 - 20 项 JVM 单元测试通过。Android 16 模拟器设备测试通过 14/16，未通过的是上一版在同一模拟器上也会超时的两项响度放大测试。
@@ -229,7 +259,8 @@ macOS 和 Linux 使用 `./gradlew`。调试 APK 生成在 `app/build/outputs/apk
 | `ui/PlayerActivity.kt`、`ui/ExternalMediaActivity.kt` | 播放界面、手势和外部分享入口 |
 | `data/MediaScanner.kt`、`data/MediaLibraryCache.kt` | 递归扫描、时长解析和媒体库缓存 |
 | `data/RootMedia.kt`、`data/RootWorker.kt`、`data/RootMediaProvider.kt` | 路径授权、只读文件访问和随机读取 |
-| `data/ParkDatabase.kt`、`data/ParkLibrary.kt`、`data/ParkPaths.kt` | 下载任务、资源清单和目录校验 |
+| `data/ParkDatabase.kt`、`data/ParkFolders.kt` | 自动读取下载记录和手动扫描下载目录 |
+| `data/ParkLibrary.kt`、`data/ParkPaths.kt` | 资源清单、媒体库会话和目录校验 |
 | `data/ParkPlaylist.kt`、`data/ParkCaptions.kt` | 本地 HLS 引用校验及字幕时间轴 |
 | `ui/ParkScreen.kt`、`ui/ParkSubtitles.kt` | 作品列表、音轨目录和字幕控制 |
 | `playback/PlaybackService.kt`、`playback/LoudnessNormalization.kt` | 后台播放、定时暂停和响度处理 |

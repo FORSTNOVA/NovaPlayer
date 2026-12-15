@@ -21,19 +21,25 @@ internal object RootMedia {
     const val AUTHORITY = "com.novaplayer.app.rootmedia"
     val external = Uri.parse("content://$AUTHORITY/external")
     val privateData = Uri.parse("content://$AUTHORITY/private")
+    val shared = Uri.parse("content://$AUTHORITY/shared")
 
     fun isRoot(uri: Uri) = uri.authority?.substringAfterLast('@') == AUTHORITY
 
     fun label(uri: Uri): String {
-        val base = if (uri.pathSegments.first() == "external") "Android/data" else "应用私有数据"
+        val base = when (uri.pathSegments.first()) {
+            "external" -> "Android/data"
+            "private" -> "应用私有数据"
+            "shared" -> "内部存储"
+            else -> throw IllegalArgumentException("未知的目录类型")
+        }
         return (listOf(base) + uri.pathSegments.drop(1)).joinToString("/")
     }
 
-    private fun path(uri: Uri): String {
+    private fun path(uri: Uri, park: Boolean = false): String {
         val parts = uri.pathSegments
         require(uri.scheme == "content" && uri.authority == AUTHORITY &&
             uri.query == null && uri.fragment == null &&
-            parts.firstOrNull() in setOf("external", "private") &&
+            (parts.firstOrNull() in setOf("external", "private") || (park && parts.firstOrNull() == "shared")) &&
             parts.all { it != "." && it != ".." && '/' !in it && '\u0000' !in it })
         return parts.joinToString("/")
     }
@@ -123,10 +129,10 @@ internal object RootMedia {
         }
     }
 
-    fun list(context: Context, uri: Uri): List<RootItem> {
-        val dir = path(uri)
+    fun list(context: Context, uri: Uri, park: Boolean = false): List<RootItem> {
+        val dir = path(uri, park)
         try {
-            return usePipe(context) { it.list(dir) }
+            return usePipe(context) { it.list(dir, park) }
         } catch (e: IOException) {
             throw IOException("${label(uri)} · ${e.message}", e)
         }
@@ -134,7 +140,10 @@ internal object RootMedia {
 
     fun parkTasks(context: Context) = usePipe(context) { it.parkTasks() }
 
-    fun parkFile(context: Context, path: String) = usePipe(context) { it.open(path, RootWorker.PARK_OPEN) }
+    fun parkFile(context: Context, file: String, root: Uri?) = usePipe(context) {
+        if (root == null) it.open(file, RootWorker.PARK_OPEN)
+        else it.open(file, RootWorker.PARK_MANUAL_OPEN, path(root, park = true))
+    }
 
     fun open(context: Context, uri: Uri): MediaReader {
         if (ParkLibrary.isPark(uri)) return ParkLibrary.open(context, uri)
@@ -198,7 +207,7 @@ internal class RootPipe(private val input: DataInputStream, private val out: Dat
         }
     }
 
-    fun list(path: String) = request(RootWorker.LIST, { writeUTF(path) }) {
+    fun list(path: String, park: Boolean = false) = request(if (park) RootWorker.PARK_LIST else RootWorker.LIST, { writeUTF(path) }) {
         buildList {
             while (status()) add(RootItem(input.readUTF(), input.readBoolean(), input.readLong(), input.readLong()))
         }
@@ -215,7 +224,10 @@ internal class RootPipe(private val input: DataInputStream, private val out: Dat
         }
     }
 
-    fun open(path: String, op: Int = RootWorker.OPEN) = request(op, { writeUTF(path) }) {
+    fun open(path: String, op: Int = RootWorker.OPEN, root: String? = null) = request(op, {
+        writeUTF(path)
+        if (op == RootWorker.PARK_MANUAL_OPEN) writeUTF(requireNotNull(root))
+    }) {
         status()
         handles++
         RootFile(this, input.readInt(), input.readLong(), input.readLong())

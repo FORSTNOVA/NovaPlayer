@@ -34,7 +34,7 @@ internal object ParkPaths {
 
     fun episode(path: String, chapter: String): String {
         val name = path.substringAfterLast('/')
-        require(video.matches(name) && (name.endsWith(".m3u8") || MediaTypes.video(name) != null)) {
+        require(isVideoFile(name)) {
             "不支持的视频文件 $name"
         }
         require(path == name || path == "episode_${digest(chapter)}/$name") { "分集路径与章节不一致" }
@@ -65,18 +65,41 @@ internal object ParkPaths {
         return relative.startsWith(folder) && pieces.matches(relative.removePrefix(folder))
     }
 
-    /** Root worker boundary. No generic access to private databases, arbitrary JSON, or other apps. */
-    fun checkFile(path: List<String>) {
-        val allowed = when (path.first()) {
-            "private", "external" -> path[1] == APP && path[2] == "files"
-            "shared" -> !path[1].equals("Android", ignoreCase = true)
+    fun isChapter(name: String) = hash.matches(name.removePrefix("episode_"))
+
+    fun isVideoFile(name: String) = video.matches(name) &&
+        (name.endsWith(".m3u8") || MediaTypes.video(name) != null)
+
+    // The first two adjacent hashes identify a source and a work, even when a chapter was picked.
+    fun workIndex(path: List<String>) = (1 until path.lastIndex).firstOrNull { n ->
+        hash.matches(path[n]) && hash.matches(path[n + 1])
+    }
+
+    fun checkFolder(path: List<String>, browsing: Boolean) {
+        val valid = when (path.first()) {
+            "private", "external" -> if (path.size < 3) browsing else path[2] == "files"
+            "shared" -> if (path.size == 1) browsing else !path[1].equals("Android", true)
             else -> false
         }
-        val start = path.indices.firstOrNull { n ->
-            n + 2 < path.size && hash.matches(path[n]) && hash.matches(path[n + 1])
-        } ?: throw IOException("缺少 HentaiPark 作品目录")
+        if (!valid || path.any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) {
+            throw IOException("请选择应用的 files 目录或内部存储中的下载文件夹")
+        }
+    }
+
+    /** A manual selection authorizes only Park resources below that root, never a database. */
+    fun checkFile(path: List<String>, root: String? = null) {
+        if (root != null) {
+            val prefix = root.split('/')
+            checkFolder(prefix, browsing = false)
+            if (path.take(prefix.size) != prefix) throw IOException("文件不在所选下载目录内")
+        } else if (path.first() != "shared" && path.getOrNull(1) != APP) {
+            throw IOException("不是默认 HentaiPark 应用目录")
+        }
+        checkFolder(path, browsing = false)
+        val start = workIndex(path) ?: throw IOException("缺少 HentaiPark 作品目录")
         val files = path.drop(start + 2)
-        val inside = hash.matches(files.first().removePrefix("episode_"))
+        if (files.isEmpty() || (files.size == 1 && isChapter(files.first()))) throw IOException("缺少资源文件名")
+        val inside = isChapter(files.first())
         val local = if (inside) files.drop(1) else files
         val main = local.first()
         val isMedia = (video.matches(main) || hash.matches(main.substringBeforeLast('.'))) &&
@@ -87,6 +110,6 @@ internal object ParkPaths {
         val nested = local.size > 1 && playlist.endsWith(".m3u8") &&
             (video.matches(playlist) || hash.matches(playlist.removeSuffix(".m3u8"))) &&
             resource(playlist, local.joinToString("/"))
-        if (!allowed || !(manifest || (local.size == 1 && isMedia) || nested)) throw IOException("拒绝访问清单外文件")
+        if (!(manifest || (local.size == 1 && isMedia) || nested)) throw IOException("拒绝访问清单外文件")
     }
 }

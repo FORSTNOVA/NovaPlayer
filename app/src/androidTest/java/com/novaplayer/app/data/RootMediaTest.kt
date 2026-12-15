@@ -69,12 +69,61 @@ class RootMediaTest {
         Os.symlink(audio.path, link.path)
         val other = File(dir, "example.xml")
         other.writeText("not audio")
+        withWorker(base) { pipe ->
+            NpPrefs.addRoot(context, folder.toString())
+            try {
+                assertEquals("example.player", RootMedia.list(context, RootMedia.privateData).single().name)
+                assertThrows(IOException::class.java) { pipe.open("private/example.player/link.wav") }
+                val entry = runBlocking {
+                    val entries = MediaScanner.scanRoots(context, roots)
+                    MediaScanner.enrichDurations(context, entries).single()
+                }
+                assertEquals(uri, entry.uri)
+                assertFalse(entry.isVideo)
+                assertEquals(4000L, entry.durationMs)
+                assertEquals(bytes.size.toLong(), entry.sizeBytes)
+                context.contentResolver.openFileDescriptor(uri, "r")!!.use { descriptor ->
+                    val block = ByteArray(4096)
+                    assertEquals(block.size, Os.pread(descriptor.fileDescriptor, block, 0, block.size, 221111L))
+                    assertArrayEquals(bytes.copyOfRange(221111, 221111 + block.size), block)
+                }
+                val ready = CompletableFuture<Long>()
+                val main = Handler(Looper.getMainLooper())
+                main.post {
+                    val player = ExoPlayer.Builder(context).build()
+                    player.addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            player.release()
+                            ready.completeExceptionally(error)
+                        }
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY) {
+                                val position = player.currentPosition
+                                player.release()
+                                ready.complete(position)
+                            }
+                        }
+                    })
+                    player.setMediaItem(MediaItem.fromUri(uri), 2300L)
+                    player.prepare()
+                }
+                assertEquals(2300L, ready.get(12, TimeUnit.SECONDS))
+                NpPrefs.removeRoot(context, folder.toString())
+                assertThrows(SecurityException::class.java) { RootMedia.open(context, uri) }
+            } finally {
+                NpPrefs.removeRoot(context, folder.toString())
+            }
+        }
+        check(link.delete() && audio.delete() && other.delete() && dir.delete() && base.delete())
+    }
+
+    private fun withWorker(base: File, run: (RootPipe) -> Unit) {
         val request = ParcelFileDescriptor.createPipe()
         val response = ParcelFileDescriptor.createPipe()
         val worker = FutureTask {
             DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(request[0]).buffered()).use { input ->
                 DataOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(response[1]).buffered()).use { out ->
-                    RootWorker.serve(mapOf("private" to base.path), input, out)
+                    RootWorker.serve(mapOf("private" to base.path, "shared" to base.path, "external" to base.path), input, out)
                 }
             }
         }
@@ -86,53 +135,75 @@ class RootMediaTest {
         val connection = RootMedia::class.java.getDeclaredField("current").apply { isAccessible = true }
         assertNull(connection.get(null))
         connection.set(null, pipe)
-        NpPrefs.addRoot(context, folder.toString())
         try {
-            assertEquals("example.player", RootMedia.list(context, RootMedia.privateData).single().name)
-            assertThrows(IOException::class.java) { pipe.open("private/example.player/link.wav") }
-            val entry = runBlocking {
-                val entries = MediaScanner.scanRoots(context, roots)
-                MediaScanner.enrichDurations(context, entries).single()
-            }
-            assertEquals(uri, entry.uri)
-            assertFalse(entry.isVideo)
-            assertEquals(4000L, entry.durationMs)
-            assertEquals(bytes.size.toLong(), entry.sizeBytes)
-            context.contentResolver.openFileDescriptor(uri, "r")!!.use { descriptor ->
-                val block = ByteArray(4096)
-                assertEquals(block.size, Os.pread(descriptor.fileDescriptor, block, 0, block.size, 221111L))
-                assertArrayEquals(bytes.copyOfRange(221111, 221111 + block.size), block)
-            }
-            val ready = CompletableFuture<Long>()
-            val main = Handler(Looper.getMainLooper())
-            main.post {
-                val player = ExoPlayer.Builder(context).build()
-                player.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
-                        player.release()
-                        ready.completeExceptionally(error)
-                    }
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_READY) {
-                            val position = player.currentPosition
-                            player.release()
-                            ready.complete(position)
-                        }
-                    }
-                })
-                player.setMediaItem(MediaItem.fromUri(uri), 2300L)
-                player.prepare()
-            }
-            assertEquals(2300L, ready.get(12, TimeUnit.SECONDS))
-            NpPrefs.removeRoot(context, folder.toString())
-            assertThrows(SecurityException::class.java) { RootMedia.open(context, uri) }
+            run(pipe)
         } finally {
-            NpPrefs.removeRoot(context, folder.toString())
             connection.set(null, null)
             output.close()
             worker.get(3, TimeUnit.SECONDS)
             input.close()
-            check(link.delete() && audio.delete() && other.delete() && dir.delete() && base.delete())
+        }
+    }
+
+    @Test fun pickDownloadsAfterMissingPackageAndPlayFromSelectedTree() {
+        val base = context.cacheDir.resolve("manual-park")
+        val files = base.resolve("example.player/files")
+        val source = files.resolve("下载 #1/${ParkPaths.digest("source")}")
+        val work = source.resolve(ParkPaths.digest("book"))
+        val chapter = work.resolve(ParkPaths.digest("chapter"))
+        check(chapter.mkdirs())
+        val audio = chapter.resolve(ParkPaths.digest("track") + ".wav").apply { writeBytes(wav()) }
+        val sub = chapter.resolve(ParkPaths.digest("lyrics") + ".lrc").apply { writeText("[00:00.00]Hello") }
+        val json = chapter.resolve("bundle.json")
+        json.writeText("""{"complete":true,"entries":[
+            {"id":"track","type":"audio","name":"Song.wav","file":"${audio.name}","size":${audio.length()}},
+            {"id":"lyrics","type":"subtitle","name":"Song.lrc","file":"${sub.name}","size":${sub.length()}}
+        ]}""")
+        val series = source.resolve(ParkPaths.digest("series"))
+        val episode = series.resolve("episode_" + ParkPaths.digest("1"))
+        val playlist = episode.resolve("video_720p.m3u8")
+        val pieces = episode.resolve(playlist.name + ".part.hls")
+        check(pieces.mkdirs())
+        val segment = pieces.resolve("1.ts").apply { writeBytes(byteArrayOf(42)) }
+        playlist.writeText("#EXTM3U\n#EXTINF:2,\n${pieces.name}/1.ts\n#EXT-X-ENDLIST\n")
+        val empty = files.resolve("empty")
+        check(empty.mkdir())
+        try {
+            withWorker(base) {
+                val missing = assertThrows(IOException::class.java) { runBlocking { ParkLibrary.refresh(context, null) } }
+                assertTrue(missing.message!!.contains("默认目录"))
+                assertEquals("files", RootMedia.list(context, folder, park = true).single().name)
+                val root = folder.buildUpon().appendPath("files").build()
+                assertThrows(IOException::class.java) {
+                    runBlocking { ParkLibrary.refresh(context, Uri.withAppendedPath(root, "empty")) }
+                }
+                runBlocking {
+                    for (choice in listOf(root, Uri.withAppendedPath(RootMedia.shared, "example.player"),
+                        Uri.withAppendedPath(RootMedia.external, "example.player/files"))) {
+                        val library = ParkLibrary.refresh(context, choice)
+                        assertEquals(choice, library.root)
+                        assertEquals(2, library.works.size)
+                        val song = library.works.single { !it.video }.tracks.single()
+                        assertEquals("Song.wav", song.name)
+                        assertEquals("Hello", ParkLibrary.captions(context, song.subtitles.single()).at(0))
+                        RootMedia.open(context, song.uri).use { reader ->
+                            val buffer = ByteArray(4)
+                            assertEquals(4, reader.read(0, 4, buffer))
+                            assertEquals("RIFF", buffer.decodeToString())
+                        }
+                        val hls = library.works.single { it.video }.tracks.single()
+                        RootMedia.open(context, hls.uri).use { assertEquals(playlist.length(), it.size) }
+                        val piece = Uri.withAppendedPath(hls.uri.buildUpon().path("/park/${hls.key}/${pieces.name}").build(), "1.ts")
+                        RootMedia.open(context, piece).use { assertEquals(1L, it.size) }
+                        ParkLibrary.disconnect()
+                        assertThrows(IOException::class.java) { RootMedia.open(context, song.uri) }
+                    }
+                }
+            }
+        } finally {
+            ParkLibrary.disconnect()
+            for (file in listOf(segment, playlist, pieces, episode, series, json, audio, sub, chapter,
+                work, source, source.parentFile!!, empty, files, files.parentFile!!, base)) check(file.delete())
         }
     }
 }

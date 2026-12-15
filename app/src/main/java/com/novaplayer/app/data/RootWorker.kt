@@ -21,6 +21,8 @@ internal object RootWorker {
     const val CLOSE = 4
     const val PARK_TASKS = 5
     const val PARK_OPEN = 6
+    const val PARK_LIST = 7
+    const val PARK_MANUAL_OPEN = 8
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -79,20 +81,35 @@ internal object RootWorker {
                             }
                             out.writeByte(0)
                         }
-                        LIST, OPEN, PARK_OPEN -> {
+                        LIST, OPEN, PARK_OPEN, PARK_LIST, PARK_MANUAL_OPEN -> {
                             val path = input.readUTF().split('/')
-                            if (op != PARK_OPEN) require(path.first() != "shared")
+                            val root = if (op == PARK_MANUAL_OPEN) input.readUTF() else null
+                            when (op) {
+                                PARK_LIST -> ParkPaths.checkFolder(path, browsing = true)
+                                PARK_OPEN, PARK_MANUAL_OPEN -> ParkPaths.checkFile(path, root)
+                                else -> require(path.first() != "shared")
+                            }
                             val base = bases.getValue(path.first())
                             val parts = path.drop(1)
-                            if (op == LIST) {
+                            if (op == LIST || op == PARK_LIST) {
                                 open(base, parts, true).use { dir ->
                                     val folder = File("/proc/self/fd/${dir.fd}")
                                     val names = folder.list() ?: throw IOException("无法列出目录")
                                     for (name in names) {
                                         val stat = Os.lstat("$folder/$name")
                                         val isDir = S_ISDIR(stat.st_mode)
-                                        if (isDir || (parts.isNotEmpty() && S_ISREG(stat.st_mode)
-                                                && MediaTypes.video(name) != null)) {
+                                        val include = when {
+                                            op == LIST -> isDir || (parts.isNotEmpty() && S_ISREG(stat.st_mode)
+                                                && MediaTypes.video(name) != null)
+                                            isDir && (name.endsWith(".part.hls") || name.endsWith(".part.tracks")) -> false
+                                            isDir -> when {
+                                                path.first() == "shared" -> parts.isNotEmpty() || !name.equals("Android", true)
+                                                parts.size == 1 -> name == "files"
+                                                else -> true
+                                            }
+                                            else -> S_ISREG(stat.st_mode) && (name == "bundle.json" || ParkPaths.isVideoFile(name))
+                                        }
+                                        if (include) {
                                             out.writeByte(1)
                                             out.writeUTF(name)
                                             out.writeBoolean(isDir)
@@ -103,8 +120,7 @@ internal object RootWorker {
                                     out.writeByte(0)
                                 }
                             } else {
-                                if (op == PARK_OPEN) ParkPaths.checkFile(path)
-                                else require(parts.size >= 2 && MediaTypes.video(parts.last()) != null)
+                                if (op == OPEN) require(parts.size >= 2 && MediaTypes.video(parts.last()) != null)
                                 val file = open(base, parts, false)
                                 val id = nextId++
                                 files[id] = file
@@ -136,7 +152,7 @@ internal object RootWorker {
                     out.writeUTF(e.toString())
                 } catch (e: IOException) {
                     out.writeByte(2)
-                    out.writeUTF(e.toString())
+                    out.writeUTF(e.toString().removePrefix("java.io.IOException: "))
                 }
                 out.flush()
             }

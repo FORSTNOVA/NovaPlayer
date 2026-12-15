@@ -40,6 +40,21 @@ class ParkRulesTest {
         }
     }
 
+    @Test fun manualSelectionScopesAlternatePackageAndSharedResources() {
+        val hashes = folder.substringAfter("downloads/")
+        for (root in listOf("private/org.example/files", "external/org.example/files/offline", "shared/Books")) {
+            val path = "$root/$hashes"
+            ParkPaths.checkFile("$path/$playlist.part.hls/1.ts".split('/'), root)
+            ParkPaths.checkFile("$path/${ParkPaths.digest("chapter")}/bundle.json".split('/'), root)
+            assertThrows(IOException::class.java) { ParkPaths.checkFile("$path/park.db".split('/'), root) }
+            assertThrows(IOException::class.java) { ParkPaths.checkFile("${root}2/$hashes/$playlist".split('/'), root) }
+        }
+        for (root in listOf("private/org.example/databases", "private/org.example", "shared/Android/data",
+            "shared/Books/../Pictures", "shared")) {
+            assertThrows(IOException::class.java) { ParkPaths.checkFile("$root/$hashes/$playlist".split('/'), root) }
+        }
+    }
+
     @Test fun playlistCannotEscapeItsOwnSegments() {
         assertTrue(ParkPaths.resource(playlist, "$playlist.part.hls/0.ts"))
         assertTrue(ParkPaths.resource(playlist, "$playlist.part.tracks/audio.m3u8.part.hls/0.mp4"))

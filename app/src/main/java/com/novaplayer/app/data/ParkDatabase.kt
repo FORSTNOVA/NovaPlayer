@@ -21,7 +21,8 @@ internal object ParkDatabase {
         try {
             Os.stat(app.path)
         } catch (e: ErrnoException) {
-            if (e.errno == OsConstants.ENOENT) throw IOException("当前用户未安装 HentaiPark", e)
+            if (e.errno == OsConstants.ENOENT) throw IOException(
+                "当前用户下找不到默认目录 ${app.path}，可手动选择下载根目录", e)
             throw e
         }
         val canonical = File(File(privateBase).canonicalFile, "$PACKAGE/files/park/park.db")

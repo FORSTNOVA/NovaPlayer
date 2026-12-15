@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.novaplayer.app.data.ParkLibrary
 import com.novaplayer.app.data.ParkWork
+import com.novaplayer.app.data.RootMedia
 import java.io.IOException
 import org.json.JSONException
 
@@ -27,6 +28,8 @@ import org.json.JSONException
 internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onDisconnect: () -> Unit) {
     val context = LocalContext.current.applicationContext
     var catalog by remember { mutableStateOf(ParkLibrary.catalog) }
+    var root by remember { mutableStateOf(catalog?.root) }
+    var picking by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -36,6 +39,13 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
     var video by rememberSaveable { mutableStateOf(true) }
     val library = catalog
     val selected = library?.works?.find { it.id == workId }
+    fun disconnect() {
+        onDisconnect()
+        ParkLibrary.disconnect()
+        catalog = null
+        root = null
+        error = null
+    }
     fun back() {
         when {
             path.isNotEmpty() -> path = path.dropLast(1)
@@ -44,12 +54,20 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
         }
     }
     BackHandler { back() }
+    if (picking) {
+        RootFolderPicker(onClose = { picking = false }, park = true) { folder ->
+            picking = false
+            if (library != null) disconnect()
+            root = folder
+            request++
+        }
+    }
     LaunchedEffect(request) {
         if (request > 0) {
             loading = true
             error = null
             try {
-                val result = ParkLibrary.refresh(context)
+                val result = ParkLibrary.refresh(context, root)
                 catalog = result
                 video = result.works.any { it.video }
                 query = ""
@@ -75,21 +93,19 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
             Text("HentaiPark", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold)
             if (library != null && selected == null) {
+                IconButton(onClick = { picking = true }, enabled = !loading) {
+                    Icon(Icons.Default.FolderOpen, "更换下载根目录")
+                }
                 IconButton(onClick = { request++ }, enabled = !loading) { Icon(Icons.Default.Refresh, "刷新下载") }
-                TextButton(onClick = {
-                    onDisconnect()
-                    ParkLibrary.disconnect()
-                    catalog = null
-                    request = 0
-                    error = null
-                }, enabled = !loading) { Text("断开") }
+                TextButton(onClick = ::disconnect, enabled = !loading) { Text("断开") }
             }
         }
         val failure = error
         when {
             loading -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("正在读取下载记录，请留意 Root 授权提示", Modifier.padding(vertical = 16.dp))
+                Text(if (root == null) "正在读取下载记录，请留意 Root 授权提示" else "正在扫描所选下载目录",
+                    Modifier.padding(vertical = 16.dp))
             }
             library == null || failure != null -> {
                 LazyColumn {
@@ -98,12 +114,20 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
                             verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Icon(Icons.Default.FolderOpen, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                             Text("本机离线作品", style = MaterialTheme.typography.titleLarge)
-                            Text("通过 Root 只读查询当前用户的 HentaiPark 下载记录和资源清单。仅列出已完成章节，播放时读取原文件。")
+                            Text("通过 Root 读取默认应用的下载记录，或手动选择下载根目录。手选模式不需要安装原应用，作品和分集按目录与文件名显示。")
                             Text("目录仅在本次应用进程中保留。播放进度会保存在本机，作品不加入普通媒体库和最近播放。",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (failure != null) Text(failure, color = MaterialTheme.colorScheme.error)
-                            Button(onClick = { request++ }, Modifier.fillMaxWidth()) {
-                                Text(if (failure == null) "通过 Root 读取下载" else "重新读取")
+                            root?.let { Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall) }
+                            Button(onClick = {
+                                if (library != null) disconnect()
+                                root = null
+                                request++
+                            }, Modifier.fillMaxWidth()) {
+                                Text("通过 Root 读取下载")
+                            }
+                            OutlinedButton(onClick = { picking = true }, Modifier.fillMaxWidth()) {
+                                Text("手动选择下载根目录")
                             }
                         }
                     }
@@ -114,6 +138,10 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit, onD
             }
             else -> {
                 val works = library.works
+                library.root?.let {
+                    Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 8.dp))
+                }
                 val visible = remember(works, video, query) {
                     works.filter { it.video == video && (it.title.contains(query.trim(), true) ||
                         it.source.contains(query.trim(), true) || it.tracks.any { t -> t.name.contains(query.trim(), true) }) }

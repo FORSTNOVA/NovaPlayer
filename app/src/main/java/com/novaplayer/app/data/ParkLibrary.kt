@@ -29,7 +29,7 @@ internal data class ParkWork(val id: String, val title: String, val source: Stri
     fun queue() = tracks.map { it.entry(title) }
 }
 
-internal class ParkCatalog(val works: List<ParkWork>) {
+internal class ParkCatalog(val works: List<ParkWork>, val root: Uri?) {
     val tracks = works.flatMap { it.tracks }.associateBy { it.key }
 }
 
@@ -39,21 +39,25 @@ internal object ParkLibrary {
 
     fun isPark(uri: Uri) = uri.authority == RootMedia.AUTHORITY && uri.pathSegments.firstOrNull() == "park"
 
-    suspend fun refresh(context: Context): ParkCatalog = withContext(Dispatchers.IO) {
+    suspend fun refresh(context: Context, root: Uri?): ParkCatalog = withContext(Dispatchers.IO) {
         RootMedia.retryAuthorization()
+        fun read(path: String) = RootMedia.parkFile(context, path, root).use { it.text() }
+        val works = if (root == null) fromDatabase(context, ::read)
+            else ParkFolders.scan(root, { RootMedia.list(context, it, park = true) }, ::read)
+        currentCoroutineContext().ensureActive()
+        ParkCatalog(works, root).also { catalog = it }
+    }
+
+    private suspend fun fromDatabase(context: Context, read: (String) -> String): List<ParkWork> {
         val user = Process.myUserHandle().hashCode()
         val tasks = RootMedia.parkTasks(context)
-        val works = buildList {
+        return buildList {
             for ((dir, json) in tasks) {
                 currentCoroutineContext().ensureActive()
-                val work = parse(dir, JSONObject(json), user) { path ->
-                    RootMedia.parkFile(context, path).use { it.text() }
-                }
+                val work = parse(dir, JSONObject(json), user, read)
                 if (work.tracks.isNotEmpty()) add(work)
             }
         }
-        currentCoroutineContext().ensureActive()
-        ParkCatalog(works).also { catalog = it }
     }
 
     fun disconnect() { catalog = null }
@@ -89,7 +93,7 @@ internal object ParkLibrary {
         return ParkWork("$source:$id", title, source, tracks)
     }
 
-    private fun bundle(folder: String, prefix: List<String>, manifest: JSONObject): List<ParkTrack> {
+    internal fun bundle(folder: String, prefix: List<String>, manifest: JSONObject): List<ParkTrack> {
         val rows = manifest.getJSONArray("entries").objects()
         val byId = rows.associateBy { it.getString("id") }
         require(byId.size == rows.size && rows.size <= 10000) { "资源清单 ID 重复或条目过多" }
@@ -127,12 +131,13 @@ internal object ParkLibrary {
     fun open(context: Context, uri: Uri): MediaReader {
         val parts = uri.pathSegments
         if (parts.size < 3) throw IOException("HentaiPark 资源地址缺少文件名")
-        val track = catalog?.tracks?.get(parts[1]) ?: throw IOException("请重新进入 HentaiPark 媒体库")
+        val current = catalog ?: throw IOException("请重新进入 HentaiPark 媒体库")
+        val track = current.tracks[parts[1]] ?: throw IOException("当前媒体库中找不到此音视频")
         val relative = parts.drop(2).joinToString("/")
         if (uri.scheme != "content" || uri.query != null || uri.fragment != null || parts.any { '/' in it } ||
             !ParkPaths.resource(track.file, relative)) throw IOException("拒绝访问未关联的资源")
         val path = track.path.substringBeforeLast('/') + "/" + relative
-        val file = RootMedia.parkFile(context, path)
+        val file = RootMedia.parkFile(context, path, current.root)
         if (file.size <= 0 || (relative == track.file && track.size != null && track.size != file.size)) {
             file.close()
             throw IOException("${track.name} · 文件大小与清单不符")
@@ -142,7 +147,8 @@ internal object ParkLibrary {
     }
 
     suspend fun captions(context: Context, sub: ParkSubtitle) = withContext(Dispatchers.IO) {
-        RootMedia.parkFile(context, sub.path).use { file ->
+        val current = catalog ?: throw IOException("请重新进入 HentaiPark 媒体库")
+        RootMedia.parkFile(context, sub.path, current.root).use { file ->
             require(file.size == sub.size) { "字幕大小与清单不符" }
             ParkCaptions.parse(sub.path.substringAfterLast('.'), file.text())
         }
