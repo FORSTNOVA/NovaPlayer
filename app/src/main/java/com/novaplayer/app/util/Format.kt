@@ -4,6 +4,9 @@ import android.content.Context
 import android.widget.Toast
 import java.util.Locale
 
+// 扫描器和解码器对同一段音频的时长可能相差几毫秒。总时长取最近的整秒，已播时间仍向下取整。
+fun formatMediaLength(ms: Long) = formatDuration(ms + 500L)
+
 fun formatDuration(ms: Long): String {
     if (ms <= 0L) return "00:00"
     val totalSeconds = ms / 1000

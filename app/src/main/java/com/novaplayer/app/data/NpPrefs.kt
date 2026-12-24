@@ -18,6 +18,7 @@ object NpPrefs {
     private const val FILE = "nova_player"
     private const val KEY_ROOTS = "roots"
     private const val KEY_HISTORY = "history"
+    private const val POSITION_PREFIX = "pos_"
     private const val KEY_PLAYLISTS = "playlists"
     private const val KEY_SLEEP_END = "sleep_end_at"
     private const val KEY_TEXT_SCALE = "text_scale"
@@ -59,6 +60,8 @@ object NpPrefs {
     }
 
     // ---------- 播放历史 ----------
+
+    fun affectsRecent(key: String?) = key == KEY_HISTORY || key?.startsWith(POSITION_PREFIX) == true
 
     fun history(context: Context): List<MediaEntry> {
         val raw = prefs(context).getString(KEY_HISTORY, "") ?: return emptyList()
@@ -242,13 +245,13 @@ object NpPrefs {
 
     fun savePosition(context: Context, uriString: String, positionMs: Long) {
         if (uriString.isBlank()) return
-        prefs(context).edit().putLong("pos_$uriString", positionMs).apply()
+        prefs(context).edit().putLong(POSITION_PREFIX + uriString, positionMs).apply()
     }
 
     fun loadPosition(context: Context, uriString: String): Long =
-        prefs(context).getLong("pos_$uriString", 0L)
+        prefs(context).getLong(POSITION_PREFIX + uriString, 0L)
 
     fun clearPosition(context: Context, uriString: String) {
-        prefs(context).edit().remove("pos_$uriString").apply()
+        prefs(context).edit().remove(POSITION_PREFIX + uriString).apply()
     }
 }

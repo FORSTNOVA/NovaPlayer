@@ -17,6 +17,7 @@ import java.io.EOFException
 import java.io.IOException
 
 /** Keep all playlist and segment requests on the same validated, local-only read path. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class LibrarySources(
     context: Context,
     private val ordinary: MediaSource.Factory = DefaultMediaSourceFactory(context),
@@ -36,6 +37,7 @@ internal class LibrarySources(
  * Each HLS loader owns its reader and read-ahead window. A seek closes the old handle and
  * opens the requested byte range without routing reads through the shared proxy FD thread.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class ParkDataSource(private val context: Context) : BaseDataSource(false) {
     private var reader: MediaReader? = null
     private var current: Uri? = null

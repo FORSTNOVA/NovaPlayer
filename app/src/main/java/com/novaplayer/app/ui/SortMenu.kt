@@ -29,13 +29,19 @@ internal val mediaFields = listOf(SortField.NAME, SortField.MODIFIED, SortField.
 internal val playlistFields = listOf(SortField.CREATED, SortField.NAME)
 
 @Composable
-internal fun SortMenu(fields: List<SortField>, order: SortOrder, onChange: (SortOrder) -> Unit) {
+internal fun SortMenu(
+    fields: List<SortField>,
+    order: SortOrder,
+    compact: Boolean = false,
+    onChange: (SortOrder) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { expanded = true }, modifier = Modifier.glass(24.dp)) {
-            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "排序", modifier = Modifier.size(18.dp))
+        TextButton(onClick = { expanded = true }) {
+            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = if (compact) "按${order.field.label}排序" else "排序",
+                modifier = Modifier.size(if (compact) 22.dp else 18.dp))
             Spacer(Modifier.width(4.dp))
-            Text(order.field.label)
+            if (!compact) Text(order.field.label)
             Icon(if (order.descending) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
                 contentDescription = if (order.descending) "降序" else "升序", modifier = Modifier.size(16.dp))
         }

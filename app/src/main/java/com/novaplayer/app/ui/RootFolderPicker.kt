@@ -1,17 +1,24 @@
 package com.novaplayer.app.ui
 
 import android.net.Uri
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.unit.dp
 import com.novaplayer.app.data.RootItem
 import com.novaplayer.app.data.RootMedia
@@ -22,7 +29,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun RootFolderPicker(onClose: () -> Unit, park: Boolean = false, onAdd: (Uri) -> Unit) {
     val context = LocalContext.current.applicationContext
-    var folder by remember { mutableStateOf<Uri?>(null) }
+    var folder by rememberSaveable { mutableStateOf<Uri?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     val current = folder
     var children by remember(current, attempt) { mutableStateOf<List<RootItem>?>(null) }
@@ -48,81 +55,95 @@ internal fun RootFolderPicker(onClose: () -> Unit, park: Boolean = false, onAdd:
                     RootMedia.list(context, current, park)
                 }
             } catch (e: IOException) {
-                error = requireNotNull(e.message)
+                error = "读取失败 · ${e.message}"
+            } catch (e: SecurityException) {
+                error = "授权失败 · ${e.message}"
             }
         }
     }
-    AlertDialog(
-        onDismissRequest = { if (current == null) onClose() else up() },
-        title = { Text(if (park) "选择下载根目录" else "添加 Root 目录") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Dialog(onDismissRequest = { if (current == null) onClose() else up() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        val dark = isSystemInDarkTheme()
+        SideEffect {
+            val window = (view.parent as DialogWindowProvider).window
+            val bars = WindowCompat.getInsetsController(window, view)
+            bars.isAppearanceLightStatusBars = !dark
+            bars.isAppearanceLightNavigationBars = !dark
+        }
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().widthIn(max = 780.dp).fillMaxSize()) {
+                PageTitle(if (park) "选择下载根目录" else "添加 Root 目录",
+                    onBack = { if (current == null) onClose() else up() }) {
+                    if (current != null) ActionIcon(Icons.Default.Close, "取消选择", onClick = onClose)
+                }
                 if (current == null) {
-                    if (park) {
-                        Text("通过 Root 选择应用的 files 目录，或存放 HentaiPark 下载的文件夹。仅扫描所选目录及其子目录。")
-                        OutlinedButton(onClick = { folder = RootMedia.shared }, Modifier.fillMaxWidth()) {
-                            Text("内部存储 · 自定义下载目录")
+                    LazyColumn {
+                        item {
+                            Text(if (park) "选择应用的 files 目录或存放离线下载的文件夹。不需要安装原应用。"
+                                else "在 Root 管理器中授权青播后，可以选择应用或子目录，只读扫描其中的音视频。",
+                                Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                            if (park) OptionRow(Icons.Default.PhoneAndroid, "内部存储", "自定义下载目录") {
+                                folder = RootMedia.shared
+                            }
+                            OptionRow(Icons.Default.FolderOpen, "Android/data", "应用的外部数据目录") {
+                                folder = RootMedia.external
+                            }
+                            OptionRow(Icons.Default.AdminPanelSettings, "应用私有数据", "/data/user") {
+                                folder = RootMedia.privateData
+                            }
+                            Text("目录和媒体名称会保存在本机。仅选择你有权访问的内容。", Modifier.padding(20.dp),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    } else {
-                        Text("需要在 Root 管理器中授权青播。选择应用或子目录后，只读扫描其中的音视频。")
-                        Text("目录和媒体名称会保存在本机。仅选择你有权访问的内容。", style = MaterialTheme.typography.bodySmall)
-                    }
-                    OutlinedButton(onClick = { folder = RootMedia.external }, Modifier.fillMaxWidth()) {
-                        Text("Android/data")
-                    }
-                    OutlinedButton(onClick = { folder = RootMedia.privateData }, Modifier.fillMaxWidth()) {
-                        Text("应用私有数据 · /data/user")
                     }
                 } else {
-                    Text(RootMedia.label(current), style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(RootMedia.label(current), Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val list = children
                     val failure = error
                     when {
-                        failure != null -> {
-                            Text(failure, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { attempt++ }) { Text("重试") }
-                        }
+                        failure != null -> ErrorNotice(failure) { attempt++ }
                         list == null -> {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
-                            Text("正在读取目录，请留意 Root 授权提示")
+                            Text("正在读取目录，请留意 Root 授权提示", Modifier.padding(20.dp))
                         }
                         else -> {
                             val folders = remember(list) { list.filter { it.directory }.sortedBy { it.name.lowercase() } }
-                            val visible = folders.filter { it.name.contains(query.trim(), ignoreCase = true) }
-                            if (inside && !park) Text("本层有 ${list.size - folders.size} 个媒体文件，添加时包含子目录。")
-                            if (inside && park && !packageLevel) Text("扫描此目录及其子目录，保留原始下载结构。")
+                            val visible = remember(folders, query) { folders.filter { it.name.contains(query.trim(), true) } }
                             if (folders.isNotEmpty()) {
-                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                                    singleLine = true, placeholder = { Text("搜索包名或文件夹") })
+                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                    singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
+                                    trailingIcon = { if (query.isNotEmpty()) ActionIcon(Icons.Default.Clear, "清空搜索") { query = "" } },
+                                    placeholder = { Text("搜索包名或文件夹") })
                             }
-                            if (visible.isEmpty()) {
-                                Text(if (query.isBlank()) "没有子目录" else "没有匹配的目录")
-                            }
-                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 310.dp)) {
-                                items(visible, key = { it.name }) { item ->
-                                    Row(Modifier.fillMaxWidth().clickable {
-                                        folder = current.buildUpon().appendPath(item.name).build()
-                                    }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                            key(current, query) {
+                                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                                    if (visible.isEmpty()) item {
+                                        Text(if (query.isBlank()) "没有子目录" else "没有匹配的目录", Modifier.padding(20.dp))
+                                    }
+                                    items(visible, key = { it.name }) { item ->
+                                        OptionRow(Icons.Default.FolderOpen, item.name,
+                                            trailing = { Icon(Icons.Default.ChevronRight, null) }) {
+                                            folder = current.buildUpon().appendPath(item.name).build()
+                                        }
                                     }
                                 }
                             }
+                            if (inside && !packageLevel) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (park) "包含子目录，保留下载结构" else "本层 ${list.size - folders.size} 项，另含子目录",
+                                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(onClick = { onAdd(current) }) { Text(if (park) "扫描此目录" else "添加此目录") }
+                                }
+                            }
+                            if (packageLevel) Text("进入存放下载文件的子目录后再扫描。", Modifier.padding(16.dp))
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (inside && children != null && !packageLevel) {
-                TextButton(onClick = { onAdd(requireNotNull(current)) }) { Text(if (park) "扫描此目录" else "添加此目录") }
-            }
-        },
-        dismissButton = {
-            if (current != null) TextButton(onClick = { up() }) { Text("上一级") }
-            TextButton(onClick = onClose) { Text("取消") }
-        },
-    )
+        }
+    }
 }

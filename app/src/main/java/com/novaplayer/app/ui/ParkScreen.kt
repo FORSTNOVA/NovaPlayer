@@ -1,22 +1,21 @@
 package com.novaplayer.app.ui
 
+import android.net.Uri
+
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.novaplayer.app.data.ParkLibrary
 import com.novaplayer.app.data.ParkWork
@@ -25,108 +24,115 @@ import java.io.IOException
 import org.json.JSONException
 
 @Composable
-internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit) {
+internal fun ParkScreen(onBack: () -> Unit, onLibrary: () -> Unit, onPlay: (ParkWork, Int) -> Unit) {
     val context = LocalContext.current.applicationContext
     val catalog by ParkLibrary.updates.collectAsState()
-    var root by remember { mutableStateOf(catalog?.root) }
-    var picking by remember { mutableStateOf(false) }
-    var request by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val library = catalog
+    var root by rememberSaveable { mutableStateOf(library?.root) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    var request by rememberSaveable { mutableStateOf(false) }
+    var failure by rememberSaveable { mutableStateOf<String?>(null) }
     var workId by rememberSaveable { mutableStateOf<String?>(null) }
     var path by rememberSaveable { mutableStateOf(listOf<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
-    var video by rememberSaveable { mutableStateOf(true) }
-    val library = catalog
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var video by rememberSaveable { mutableStateOf(library == null || library.works.any { it.video }) }
+    var menu by remember { mutableStateOf(false) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberLazyListState()
     val selected = library?.works?.find { it.id == workId }
-    fun disconnect() {
-        ParkLibrary.disconnect()
-        root = null
-        error = null
-    }
     fun back() {
         when {
             path.isNotEmpty() -> path = path.dropLast(1)
             selected != null -> workId = null
+            searching -> { query = ""; searching = false }
             else -> onBack()
         }
     }
-    BackHandler { back() }
-    if (picking) {
-        RootFolderPicker(onClose = { picking = false }, park = true) { folder ->
-            picking = false
-            if (library != null) disconnect()
-            root = folder
-            request++
-        }
+    fun connect(folder: Uri?) {
+        root = folder
+        failure = null
+        request = true
+    }
+    BackHandler(onBack = ::back)
+    if (picking) RootFolderPicker(onClose = { picking = false }, park = true) { folder ->
+        picking = false
+        connect(folder)
+    }
+    if (confirm) ConfirmAction("断开 HentaiPark？", "将移除媒体库和播放队列中的专用条目。原文件、列表引用和续播进度会保留。",
+        "断开", { confirm = false }) {
+        ParkLibrary.disconnect()
+        root = null
+        confirm = false
+        failure = null
+        workId = null
+        path = emptyList()
+        query = ""
     }
     LaunchedEffect(request) {
-        if (request > 0) {
-            loading = true
-            error = null
+        if (request) {
             try {
-                val result = ParkLibrary.refresh(context, root)
+                val result = ParkLibrary.refresh(context, root, library)
                 video = result.works.any { it.video }
                 query = ""
+                searching = false
                 workId = null
                 path = emptyList()
+                scroll.requestScrollToItem(0)
             } catch (e: IOException) {
-                error = "读取失败 · ${e.message}"
+                failure = "读取失败 · ${e.message}"
             } catch (e: JSONException) {
-                error = "下载清单格式错误 · ${e.message}"
+                failure = "下载清单格式错误 · ${e.message}"
             } catch (e: IllegalArgumentException) {
-                error = "资源校验失败 · ${e.message}"
+                failure = "资源校验失败 · ${e.message}"
+            } catch (e: SecurityException) {
+                failure = "目录授权失败 · ${e.message}"
             } finally {
-                loading = false
+                request = false
             }
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { back() }, modifier = Modifier.glass(24.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-            }
-            Spacer(Modifier.width(12.dp))
-            Text("HentaiPark", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold)
-            if (library != null && selected == null) {
-                IconButton(onClick = { picking = true }, enabled = !loading) {
-                    Icon(Icons.Default.FolderOpen, "更换下载根目录")
-                }
-                IconButton(onClick = { request++ }, enabled = !loading) { Icon(Icons.Default.Refresh, "刷新下载") }
-                TextButton(onClick = ::disconnect, enabled = !loading) { Text("断开") }
+    if (searching && selected == null) {
+        SearchHeader(query, "搜索作品、来源或音轨", { query = it; scroll.requestScrollToItem(0) }, ::back)
+    } else {
+        PageTitle("HentaiPark", ::back) {
+            if (library != null && selected == null && !request) {
+                ActionIcon(Icons.Default.Search, "搜索离线下载") { searching = true }
+                ActionIcon(Icons.Default.MoreVert, "管理连接") { menu = true }
             }
         }
-        val failure = error
+    }
+    if (menu && library != null) ActionSheet("管理连接", { menu = false }) {
+        OptionRow(Icons.Default.Refresh, "刷新下载") { menu = false; connect(library.root) }
+        OptionRow(Icons.Default.FolderOpen, "更换下载根目录") { menu = false; picking = true }
+        if (library.root != null) OptionRow(Icons.Default.Storage, "读取默认应用的下载记录") {
+            menu = false
+            connect(null)
+        }
+        OptionRow(Icons.Default.LinkOff, "断开连接", destructive = true) { menu = false; confirm = true }
+    }
+    if (request) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(if (root == null) "正在读取下载记录，请留意 Root 授权提示" else "正在扫描所选下载目录",
+            Modifier.padding(20.dp))
+    } else {
+        failure?.let { message ->
+            ErrorNotice(if (library == null) message else "$message\n连接未更新，当前仍是上次的扫描结果。") { connect(root) }
+        }
         when {
-            loading -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(if (root == null) "正在读取下载记录，请留意 Root 授权提示" else "正在扫描所选下载目录",
-                    Modifier.padding(vertical = 16.dp))
-            }
-            library == null || failure != null -> {
-                LazyColumn {
+            library == null -> {
+                LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
                     item {
-                        Column(Modifier.fillMaxWidth().glass(28.dp).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Icon(Icons.Default.FolderOpen, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("本机离线作品", style = MaterialTheme.typography.titleLarge)
-                            Text("通过 Root 读取默认应用的下载记录，或手动选择下载根目录。手选模式不需要安装原应用，作品和分集按目录与文件名显示。")
-                            Text("扫描后音视频会同时显示在首页，断开后移除。播放进度会保存在本机，不写入最近播放。",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (failure != null) Text(failure, color = MaterialTheme.colorScheme.error)
-                            root?.let { Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall) }
-                            Button(onClick = {
-                                if (library != null) disconnect()
-                                root = null
-                                request++
-                            }, Modifier.fillMaxWidth()) {
-                                Text("通过 Root 读取下载")
-                            }
-                            OutlinedButton(onClick = { picking = true }, Modifier.fillMaxWidth()) {
-                                Text("手动选择下载根目录")
-                            }
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Default.OfflinePin, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("连接离线下载", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text("两种方式都需要 Root。连接后，音视频会同时出现在媒体库。青播会保存播放进度，专用条目不写入最近播放。",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        OptionRow(Icons.Default.FolderOpen, "手动选择下载根目录", "适用于自定义下载目录或未安装原应用的设备",
+                            trailing = { Icon(Icons.Default.ChevronRight, null) }) { picking = true }
+                        OptionRow(Icons.Default.Storage, "通过 Root 读取下载", "按默认应用的下载记录和章节顺序读取",
+                            trailing = { Icon(Icons.Default.ChevronRight, null) }) { connect(null) }
                     }
                 }
             }
@@ -135,34 +141,29 @@ internal fun ParkScreen(onBack: () -> Unit, onPlay: (ParkWork, Int) -> Unit) {
             }
             else -> {
                 val works = library.works
-                TextButton(onClick = onBack) {
-                    Text("已合并到首页 · ${library.tracks.size} 项，返回查看")
-                }
-                library.root?.let {
-                    Text(RootMedia.label(it), style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 8.dp))
-                }
                 val visible = remember(works, video, query) {
-                    works.filter { it.video == video && (it.title.contains(query.trim(), true) ||
-                        it.source.contains(query.trim(), true) || it.tracks.any { t -> t.name.contains(query.trim(), true) }) }
+                    val term = query.trim()
+                    works.filter { it.video == video && (it.title.contains(term, true) ||
+                        it.source.contains(term, true) || it.tracks.any { t -> t.name.contains(term, true) }) }
                 }
-                Row(Modifier.fillMaxWidth().glass(28.dp).padding(4.dp)) {
-                    FilterPill("视频 · ${works.count { it.video }}", video, { video = true }, Modifier.weight(1f))
-                    FilterPill("音声 · ${works.count { !it.video }}", !video, { video = false }, Modifier.weight(1f))
+                FilterStrip(listOf("视频 · ${works.count { it.video }}", "音声 · ${works.count { !it.video }}"),
+                    if (video) 0 else 1) {
+                    video = it == 0
+                    scroll.requestScrollToItem(0)
                 }
-                Spacer(Modifier.height(12.dp))
-                MediaSearchField(query, { query = it }, Modifier.glass(28.dp), "搜索作品、来源或音轨")
-                Spacer(Modifier.height(12.dp))
-                key(video, query) {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (visible.isEmpty()) item {
-                            Text(if (query.isEmpty()) "此分类还没有已完成的下载" else "没有匹配的作品",
-                                Modifier.padding(16.dp))
-                        }
-                        items(visible, key = { it.id }) { work ->
-                            ParkRow(if (video) Icons.Default.Videocam else Icons.Default.MusicNote,
-                                work.title, "${work.source} · ${work.tracks.size} 项") { workId = work.id }
-                        }
+                LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = 20.dp)) {
+                    if (!searching) item {
+                        OptionRow(Icons.Default.CheckCircle, "${library.tracks.size} 项已加入媒体库",
+                            library.root?.let { RootMedia.label(it) }, trailing = {
+                                Text("查看", color = MaterialTheme.colorScheme.primary)
+                            }, onClick = onLibrary)
+                    }
+                    if (visible.isEmpty()) item {
+                        Text(if (query.isBlank()) "此分类还没有已完成的下载" else "没有匹配的作品", Modifier.padding(20.dp))
+                    }
+                    items(visible, key = { it.id }) { work ->
+                        ParkRow(if (video) Icons.Default.Videocam else Icons.Default.MusicNote,
+                            work.title, "${work.source} · ${work.tracks.size} 项") { workId = work.id }
                     }
                 }
             }
@@ -176,7 +177,7 @@ private fun WorkContents(work: ParkWork, path: List<String>, enter: (String) -> 
     val dirs = rows.mapNotNull { it.value.folders.getOrNull(path.size) }.distinct()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Column(Modifier.fillMaxWidth().glass(24.dp).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(work.title, style = MaterialTheme.typography.titleLarge)
                 Text((listOf(work.source) + path).joinToString(" / "), style = MaterialTheme.typography.bodyMedium)
                 Button(onClick = { play(0) }) {
@@ -203,14 +204,5 @@ private fun WorkContents(work: ParkWork, path: List<String>, enter: (String) -> 
 
 @Composable
 private fun ParkRow(icon: ImageVector, title: String, detail: String, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().frost(22.dp).clickable(onClick = click).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(4.dp))
-            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    OptionRow(icon, title, detail, trailing = { Icon(Icons.Default.ChevronRight, null) }, onClick = click)
 }

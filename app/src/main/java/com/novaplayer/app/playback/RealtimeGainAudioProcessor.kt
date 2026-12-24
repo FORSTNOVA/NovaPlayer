@@ -11,6 +11,7 @@ import kotlin.math.roundToLong
 /** Always part of the PCM chain so the switch can work during playback.
  * Bypass copies original bytes, preserving precision and all samples exactly.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class RealtimeGainAudioProcessor : BaseAudioProcessor() {
     @Volatile var enabled = false
     @Volatile var configured = false

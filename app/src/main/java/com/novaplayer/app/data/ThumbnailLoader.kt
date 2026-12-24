@@ -4,87 +4,81 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.net.Uri
+import android.os.Build
 import android.util.LruCache
+import com.novaplayer.app.model.MediaEntry
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-/**
- * 媒体缩略图加载器：视频取首帧，音频取内嵌封面。
- * 带内存 LRU 缓存与并发限制，避免列表滚动卡顿。
- */
-object ThumbnailLoader {
+/** 有封面、无内嵌封面和读取失败是三种不同结果。错误由调用方展示，不缓存。 */
+internal sealed interface Artwork {
+    data class Image(val bitmap: Bitmap) : Artwork
+    data object NoCover : Artwork
+}
 
-    private const val THUMB_SIZE = 160
-
-    private val cache: LruCache<String, Bitmap> = run {
-        // 使用约 1/8 的可用堆内存作为缩略图缓存
-        val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
-        object : LruCache<String, Bitmap>(maxMemoryKb) {
-            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+internal object ThumbnailLoader {
+    private val cache = object : LruCache<String, Artwork>((Runtime.getRuntime().maxMemory() / 8192L).toInt()) {
+        override fun sizeOf(key: String, value: Artwork) = when (value) {
+            Artwork.NoCover -> 1
+            is Artwork.Image -> (value.bitmap.byteCount + 1023) / 1024
         }
     }
+    private val slots = Semaphore(3)
 
-    /** 限制同时解码的数量，防止快速滚动时卡住 UI */
-    private val semaphore = Semaphore(3)
+    private fun key(entry: MediaEntry, large: Boolean) = "${entry.uri}:${entry.modifiedMs}:$large"
 
-    fun cached(uriString: String): Bitmap? = cache.get(uriString)
+    fun cached(entry: MediaEntry, large: Boolean) = cache.get(key(entry, large))
 
-    suspend fun load(context: Context, uri: Uri, isVideo: Boolean): Bitmap? =
+    suspend fun load(context: Context, entry: MediaEntry, large: Boolean): Artwork =
         withContext(Dispatchers.IO) {
-            val key = uri.toString()
-            cache.get(key)?.let { return@withContext it }
-            semaphore.withPermit {
-                val source = if (isVideo) readVideoFrame(context, uri) else readAudioArt(context, uri)
-                val thumb = source?.let { cropToSquare(it) }
-                if (thumb != null) cache.put(key, thumb)
-                thumb
+            slots.withPermit {
+                val id = key(entry, large)
+                cache.get(id)?.let { return@withPermit it }
+                val reader = MediaMetadataRetriever()
+                val result = try {
+                    reader.setDataSource(context, entry.uri)
+                    if (entry.isVideo) videoFrame(reader) else embeddedArt(reader, if (large) 1024 else 192)
+                } finally {
+                    reader.release()
+                }
+                cache.put(id, result)
+                result
             }
         }
 
-    private fun readVideoFrame(context: Context, uri: Uri): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, uri)
-            // 取第 1 秒的关键帧，避免全黑首帧
-            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(0L)
-        } catch (e: Exception) {
-            null
-        } finally {
-            runCatching { retriever.release() }
+    private fun videoFrame(reader: MediaMetadataRetriever): Artwork {
+        val frame = if (Build.VERSION.SDK_INT >= 27) {
+            reader.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
+        } else {
+            reader.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }
+        if (frame == null) throw IOException("无法解码视频缩略图")
+        return Artwork.Image(scaled(frame, 384))
     }
 
-    private fun readAudioArt(context: Context, uri: Uri): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, uri)
-            val data = retriever.embeddedPicture
-            if (data != null && data.isNotEmpty()) {
-                BitmapFactory.decodeByteArray(data, 0, data.size)
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            null
-        } finally {
-            runCatching { retriever.release() }
+    private fun embeddedArt(reader: MediaMetadataRetriever, edge: Int): Artwork {
+        val data = reader.embeddedPicture ?: return Artwork.NoCover
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inSampleSize = 1
         }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        options.inJustDecodeBounds = false
+        val longest = maxOf(options.outWidth, options.outHeight)
+        while (longest / options.inSampleSize > edge * 2) options.inSampleSize *= 2
+        val cover = BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            ?: throw IOException("内嵌封面无法解码")
+        return Artwork.Image(scaled(cover, edge))
     }
 
-    private fun cropToSquare(src: Bitmap): Bitmap? {
-        if (src.width <= 0 || src.height <= 0) return null
-        return try {
-            val size = minOf(src.width, src.height)
-            val x = (src.width - size) / 2
-            val y = (src.height - size) / 2
-            val cropped = Bitmap.createBitmap(src, x, y, size, size)
-            Bitmap.createScaledBitmap(cropped, THUMB_SIZE, THUMB_SIZE, true)
-        } catch (e: Exception) {
-            null
-        }
+    private fun scaled(source: Bitmap, edge: Int): Bitmap {
+        val longest = maxOf(source.width, source.height)
+        if (longest <= edge) return source
+        val width = (source.width * edge / longest).coerceAtLeast(1)
+        val height = (source.height * edge / longest).coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, width, height, true)
     }
 }

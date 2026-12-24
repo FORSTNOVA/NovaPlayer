@@ -5,6 +5,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class NormalizationRenderersFactory(context: Context,
     private val processor: RealtimeGainAudioProcessor) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
