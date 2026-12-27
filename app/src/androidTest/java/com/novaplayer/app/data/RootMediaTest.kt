@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
+import com.novaplayer.app.playback.LibrarySources
 import com.novaplayer.app.playback.ParkDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,6 +22,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -119,7 +121,7 @@ class RootMediaTest {
         check(link.delete() && audio.delete() && other.delete() && dir.delete() && base.delete())
     }
 
-    private fun withWorker(base: File, run: (RootPipe) -> Unit) {
+    private fun <T> withWorker(base: File, run: (RootPipe) -> T): T {
         val request = ParcelFileDescriptor.createPipe()
         val response = ParcelFileDescriptor.createPipe()
         val worker = FutureTask {
@@ -138,12 +140,76 @@ class RootMediaTest {
         assertNull(connection.get(null))
         connection.set(null, pipe)
         try {
-            run(pipe)
+            return run(pipe)
         } finally {
             connection.set(null, null)
             output.close()
             worker.get(3, TimeUnit.SECONDS)
             input.close()
+        }
+    }
+
+    // Two 2-second 96x64 solid-colour AVC segments at 2 fps. The second has an IDR but
+    // no in-band SPS/PPS. Starting it with a new extractor used to buffer until EOF.
+    @Test fun prepareAvcFromMiddleOfLocalPlaylist() {
+        assertEquals(2500L, prepareAvc(discontinuity = false))
+    }
+
+    @Test fun cannotBorrowParametersAcrossDiscontinuity() {
+        val failure = assertThrows(ExecutionException::class.java) { prepareAvc(discontinuity = true) }
+        val cause = generateSequence<Throwable>(failure) { it.cause }.last()
+        assertTrue(cause.toString(), cause is IOException && cause.message?.contains("SPS/PPS") == true)
+    }
+
+    private fun prepareAvc(discontinuity: Boolean): Long {
+        val base = context.cacheDir.resolve("avc-startup")
+        val app = base.resolve("example.player")
+        val files = app.resolve("files")
+        val source = files.resolve(ParkPaths.digest("avc"))
+        val work = source.resolve(ParkPaths.digest("colour"))
+        val list = work.resolve("video_64p.m3u8")
+        val parts = work.resolve(list.name + ".part.hls")
+        check(parts.mkdirs())
+        val first = parts.resolve("41.ts")
+        val next = parts.resolve("42.ts")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val assets = instrumentation.context.assets
+        try {
+            first.writeBytes(assets.open("park/start.ts").use { it.readBytes() })
+            next.writeBytes(assets.open("park/middle.ts").use { it.readBytes() })
+            list.writeText(buildString {
+                appendLine("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:41")
+                appendLine("#EXTINF:2,\n${parts.name}/41.ts")
+                if (discontinuity) appendLine("#EXT-X-DISCONTINUITY")
+                appendLine("#EXTINF:2,\n${parts.name}/42.ts\n#EXT-X-ENDLIST")
+            })
+            return withWorker(base) {
+                val root = folder.buildUpon().appendPath("files").build()
+                val entry = runBlocking { ParkLibrary.refresh(context, root).tracks.values.single() }
+                val ready = CompletableFuture<Long>()
+                lateinit var player: ExoPlayer
+                instrumentation.runOnMainSync {
+                    player = ExoPlayer.Builder(context, LibrarySources(context)).build()
+                    player.addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            ready.completeExceptionally(error)
+                        }
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY) ready.complete(player.currentPosition)
+                        }
+                    })
+                    player.setMediaItem(MediaItem.fromUri(entry.uri), 2500L)
+                    player.prepare()
+                }
+                try {
+                    ready.get(10, TimeUnit.SECONDS)
+                } finally {
+                    instrumentation.runOnMainSync { player.release() }
+                }
+            }
+        } finally {
+            ParkLibrary.disconnect()
+            for (file in listOf(next, first, parts, list, work, source, files, app, base)) check(file.delete())
         }
     }
 

@@ -76,6 +76,18 @@ class ParkRulesTest {
         }
     }
 
+    @Test fun hlsInitializesFromTheCurrentDiscontinuitySequenceOnly() {
+        fun part(n: Int) = "$playlist.part.hls/$n.ts"
+        val text = listOf("#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:41", "#EXTINF:5,", part(41),
+            "#EXTINF:5,", part(42), "#EXT-X-DISCONTINUITY", "#EXTINF:5,", part(50),
+            "#EXTINF:5,", part(51), "#EXT-X-ENDLIST").joinToString("\n")
+        val checked = ParkPlaylist(playlist, text, 1L)
+        assertEquals(part(41), checked.sequenceStart(part(42)))
+        assertEquals(part(50), checked.sequenceStart(part(50)))
+        assertEquals(part(50), checked.sequenceStart(part(51)))
+        assertThrows(IOException::class.java) { checked.sequenceStart(part(0)) }
+    }
+
     @Test fun lrcSupportsMultipleTimesAndOffset() {
         val result = ParkCaptions.parse("lrc", "[offset:+250]\n[00:01.50][00:03.00]line\n[00:02.1]two")
         assertNull(result.at(1249))

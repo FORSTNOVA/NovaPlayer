@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.novaplayer.app.data.MediaReader
 import com.novaplayer.app.data.ParkLibrary
 import java.io.EOFException
@@ -23,8 +24,13 @@ internal class LibrarySources(
     private val ordinary: MediaSource.Factory = DefaultMediaSourceFactory(context),
 ) : MediaSource.Factory by ordinary {
     private val park = HlsMediaSource.Factory(DataSource.Factory { ParkDataSource(context) })
+        .setExtractorFactory(ParkTsExtractor(context))
         .setTimestampAdjusterInitializationTimeoutMs(8_000)
-        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+        // A local read error must reach the caller. Resuming at the extractor's read-ahead
+        // offset can skip the failed header and replace the original cause with an EOF error.
+        .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(0) {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo) = C.TIME_UNSET
+        })
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val uri = requireNotNull(mediaItem.localConfiguration).uri

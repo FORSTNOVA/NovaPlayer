@@ -5,6 +5,7 @@ import java.io.IOException
 /** Serve exactly the bytes we checked. An edited on-disk playlist cannot redirect the player. */
 internal class ParkPlaylist(name: String, text: String, override val modified: Long) : MediaReader {
     private val bytes = text.toByteArray()
+    private val sequenceStarts = mutableMapOf<String, String>()
     override val size = bytes.size.toLong()
 
     init {
@@ -17,6 +18,7 @@ internal class ParkPlaylist(name: String, text: String, override val modified: L
         val segment = Regex(Regex.escape(name) + """\.part\.hls/[0-9]+\.(ts|mp4)""")
         var entries = 0
         var sound = 0
+        var sequenceStart: String? = null
         for (line in lines) {
             val valid = when {
                 !line.startsWith('#') -> {
@@ -36,10 +38,18 @@ internal class ParkPlaylist(name: String, text: String, override val modified: L
                 else -> true
             }
             if (!valid) throw IOException("HLS 清单包含非本地资源或不支持的指令")
+            if (line == "#EXT-X-DISCONTINUITY") sequenceStart = null
+            if (!master && !line.startsWith('#')) {
+                if (sequenceStart == null) sequenceStart = line
+                sequenceStarts[line] = sequenceStart
+            }
         }
         if (master && (entries != 1 || sound != 1) ||
             !master && (entries == 0 || "#EXT-X-ENDLIST" !in lines)) throw IOException("HLS 清单不完整")
     }
+
+    fun sequenceStart(segment: String): String = sequenceStarts[segment]
+        ?: throw IOException("HLS 分片不在当前清单中 · $segment")
 
     override fun read(offset: Long, count: Int, buffer: ByteArray): Int {
         if (offset >= size) return 0

@@ -78,7 +78,16 @@ internal object RootMedia {
         val apk = context.applicationInfo.sourceDir
         require('\'' !in apk)
         val user = Process.myUserHandle().hashCode()
-        val command = "CLASSPATH='$apk' exec /system/bin/app_process /system/bin ${RootWorker::class.java.name} $user"
+        // su can inherit Android's per-app /data/user mount even with uid 0. Compare the
+        // directories in the privileged process before resolving any package or opening files.
+        val command = """
+            set -e
+            set -- /system/bin/app_process /system/bin ${RootWorker::class.java.name} $user
+            if [ ! /data/user/$user -ef /proc/1/root/data/user/$user ]; then
+                set -- /system/bin/nsenter -t 1 -m -- "$@"
+            fi
+            CLASSPATH='$apk' exec "$@"
+        """.trimIndent()
         try {
             val child = ProcessBuilder("su", "-c", command).start()
             thread(name = "RootMedia-stderr", isDaemon = true) {

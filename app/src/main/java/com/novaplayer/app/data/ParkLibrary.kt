@@ -3,6 +3,7 @@ package com.novaplayer.app.data
 import android.content.Context
 import android.net.Uri
 import android.os.Process
+import androidx.core.net.toUri
 import com.novaplayer.app.model.MediaEntry
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -164,6 +165,17 @@ internal object ParkLibrary {
             }
             ParkTrack(path(row), name, prefix + ancestors.asReversed(), row.getString("type") == "video", size(row), linked)
         }
+    }
+
+    /** Resolve against the validated media playlist, including nested video/audio renditions. */
+    fun sequenceStart(context: Context, segment: Uri): Uri {
+        val url = segment.toString()
+        val playlist = url.substringBeforeLast(".part.hls/").toUri()
+        val directory = playlist.toString().substringBeforeLast('/') + "/"
+        val start = (open(context, playlist) as ParkPlaylist).use {
+            it.sequenceStart(url.removePrefix(directory))
+        }
+        return (directory + start).toUri()
     }
 
     fun open(context: Context, uri: Uri): MediaReader {
