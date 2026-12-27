@@ -42,8 +42,9 @@ internal fun FolderPage(
     var removing by rememberSaveable { mutableStateOf<Uri?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     val roots = remember(library.roots) { library.roots.sorted().map(Uri::parse) }
+    val connection = library.parkConnection
     PageTitle("文件夹") {
-        if (roots.isNotEmpty() || park != null) {
+        if (roots.isNotEmpty() || connection.saved != null) {
             ActionIcon(Icons.Default.Refresh, "重新扫描", !library.loading, library::rescan)
         }
         ActionIcon(Icons.Default.Add, "添加来源", onClick = add)
@@ -86,10 +87,15 @@ internal fun FolderPage(
         item {
             HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
             SectionLabel("离线下载")
-            OptionRow(Icons.Default.VideoLibrary, "HentaiPark",
-                if (park == null) "未连接 · 支持手动选择下载根目录" else "已连接 · ${park.tracks.size} 项已加入媒体库",
+            val status = when {
+                connection.loading -> "正在更新连接"
+                connection.failure != null -> "连接未更新 · 点此管理来源"
+                park != null -> "已连接 · ${park.tracks.size} 项已加入媒体库"
+                else -> "未连接 · 支持手动选择下载根目录"
+            }
+            OptionRow(Icons.Default.VideoLibrary, "HentaiPark", status,
                 trailing = { Icon(Icons.Default.ChevronRight, null) }, onClick = openPark)
-            Text("连接在当前应用进程内有效。断开后，专用条目会从媒体库和播放队列移除。",
+            Text("青播会记住上次连接成功的来源，打开时自动读取。断开连接后将忘记来源。",
                 Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -55,6 +55,13 @@ class ParkRulesTest {
         }
     }
 
+    @Test fun savedRootRequiresAnExplicitDownloadFolder() {
+        for (path in listOf(emptyList(), listOf("shared"), listOf("private", pkg), listOf("park", "entry"))) {
+            assertThrows(IOException::class.java) { ParkPaths.checkFolder(path, browsing = false) }
+        }
+        ParkPaths.checkFolder(listOf("shared", "下载 #1 + 100%"), browsing = false)
+    }
+
     @Test fun playlistCannotEscapeItsOwnSegments() {
         assertTrue(ParkPaths.resource(playlist, "$playlist.part.hls/0.ts"))
         assertTrue(ParkPaths.resource(playlist, "$playlist.part.tracks/audio.m3u8.part.hls/0.mp4"))

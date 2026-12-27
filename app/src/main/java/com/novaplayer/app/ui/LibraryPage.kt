@@ -99,7 +99,11 @@ internal fun LibraryPage(
         Welcome(choose, add)
     } else if (items.isEmpty()) {
         when {
+            library.parkConnection.loading -> EmptyState(Icons.AutoMirrored.Filled.ManageSearch,
+                "正在读取 HentaiPark", "请留意 Root 授权提示")
             library.loading -> EmptyState(Icons.AutoMirrored.Filled.ManageSearch, "正在扫描文件夹", "找到的音视频会显示在这里")
+            library.parkConnection.failure != null -> EmptyState(Icons.Default.FolderOpen, "离线下载未更新",
+                "可以重试，或在「文件夹 → HentaiPark」更换目录或断开连接。")
             library.error == null -> EmptyState(Icons.Default.FolderOpen, "暂未找到音视频", "可以选择其他文件夹，或在文件变化后重新扫描。") {
                 PrimaryAction(Icons.Default.CreateNewFolder, "添加来源", add)
                 TextButton(onClick = library::rescan) { Text("重新扫描") }

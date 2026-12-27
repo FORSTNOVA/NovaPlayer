@@ -76,7 +76,7 @@ internal object ParkPaths {
     }
 
     fun checkFolder(path: List<String>, browsing: Boolean) {
-        val valid = when (path.first()) {
+        val valid = when (path.firstOrNull()) {
             "private", "external" -> if (path.size < 3) browsing else path[2] == "files"
             "shared" -> if (path.size == 1) browsing else !path[1].equals("Android", true)
             else -> false

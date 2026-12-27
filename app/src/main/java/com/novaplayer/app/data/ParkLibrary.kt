@@ -12,6 +12,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,7 +34,12 @@ internal data class ParkWork(val id: String, val title: String, val source: Stri
     fun queue() = tracks.map { it.entry(title) }
 }
 
-internal class ParkCatalog(val works: List<ParkWork>, val root: Uri?) {
+internal sealed interface ParkSource {
+    data object Database : ParkSource
+    data class Folder(val uri: Uri) : ParkSource
+}
+
+internal class ParkCatalog(val works: List<ParkWork>, val source: ParkSource) {
     val tracks = works.flatMap { it.tracks }.associateBy { it.key }
     private val entries = works.flatMap { it.queue() }.distinctBy { it.uri }
     private val paths = tracks.values.mapTo(hashSetOf()) { it.path }
@@ -68,6 +75,7 @@ internal class ParkCatalog(val works: List<ParkWork>, val root: Uri?) {
 }
 
 internal object ParkLibrary {
+    private val changes = Mutex()
     private val currentCatalog = MutableStateFlow<ParkCatalog?>(null)
     val updates = currentCatalog.asStateFlow()
     val catalog: ParkCatalog? get() = currentCatalog.value
@@ -76,15 +84,22 @@ internal object ParkLibrary {
 
     fun isHls(uri: Uri) = isPark(uri) && uri.lastPathSegment?.endsWith(".m3u8") == true
 
-    suspend fun refresh(context: Context, root: Uri?, previous: ParkCatalog? = catalog): ParkCatalog = withContext(Dispatchers.IO) {
-        RootMedia.retryAuthorization()
-        fun read(path: String) = RootMedia.parkFile(context, path, root).use { it.text() }
-        val works = if (root == null) fromDatabase(context, ::read)
-            else ParkFolders.scan(root, { RootMedia.list(context, it, park = true) }, ::read)
-        currentCoroutineContext().ensureActive()
-        val result = ParkCatalog(works, root)
-        if (!currentCatalog.compareAndSet(previous, result)) throw IOException("扫描期间媒体库连接已变更，请重新扫描")
-        result
+    suspend fun refresh(context: Context, source: ParkSource): ParkCatalog = withContext(Dispatchers.IO) {
+        changes.withLock {
+            RootMedia.retryAuthorization()
+            fun read(path: String) = RootMedia.parkFile(context, path, source).use { it.text() }
+            val works = when (source) {
+                ParkSource.Database -> fromDatabase(context, ::read)
+                is ParkSource.Folder -> ParkFolders.scan(source.uri, { RootMedia.list(context, it, park = true) }, ::read)
+            }
+            val result = ParkCatalog(works, source)
+            currentCoroutineContext().ensureActive()
+            // Publish only a validated selection. An unreadable replacement must not
+            // overwrite the last working source or invalidate its active queue.
+            if (NpPrefs.parkSource(context) != source) NpPrefs.setParkSource(context, source)
+            currentCatalog.value = result
+            result
+        }
     }
 
     private suspend fun fromDatabase(context: Context, read: (String) -> String): List<ParkWork> {
@@ -99,7 +114,12 @@ internal object ParkLibrary {
         }
     }
 
-    fun disconnect() { currentCatalog.value = null }
+    suspend fun disconnect(context: Context) = withContext(Dispatchers.IO) {
+        changes.withLock {
+            NpPrefs.setParkSource(context, null)
+            currentCatalog.value = null
+        }
+    }
 
     internal fun parse(dir: String, task: JSONObject, user: Int, read: (String) -> String): ParkWork {
         val source = task.getString("source")
@@ -187,7 +207,7 @@ internal object ParkLibrary {
         if (uri.scheme != "content" || uri.query != null || uri.fragment != null || parts.any { '/' in it } ||
             !ParkPaths.resource(track.file, relative)) throw IOException("拒绝访问未关联的资源")
         val path = track.path.substringBeforeLast('/') + "/" + relative
-        val file = RootMedia.parkFile(context, path, current.root)
+        val file = RootMedia.parkFile(context, path, current.source)
         if (file.size <= 0 || (relative == track.file && track.size != null && track.size != file.size)) {
             file.close()
             throw IOException("${track.name} · 文件大小与清单不符")
@@ -198,7 +218,7 @@ internal object ParkLibrary {
 
     suspend fun captions(context: Context, sub: ParkSubtitle) = withContext(Dispatchers.IO) {
         val current = catalog ?: throw IOException("请重新进入 HentaiPark 媒体库")
-        RootMedia.parkFile(context, sub.path, current.root).use { file ->
+        RootMedia.parkFile(context, sub.path, current.source).use { file ->
             require(file.size == sub.size) { "字幕大小与清单不符" }
             ParkCaptions.parse(sub.path.substringAfterLast('.'), file.text())
         }

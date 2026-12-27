@@ -62,7 +62,7 @@ internal object RootMedia {
     val authorizationFailure = denied.asStateFlow()
     private var expiry: ScheduledFuture<*>? = null
 
-    // Only an explicit browse or refresh can start another permission request after a failure.
+    // Start a fresh authorization attempt when browsing or refreshing a source.
     @Synchronized
     fun retryAuthorization() {
         denied.value = null
@@ -149,9 +149,11 @@ internal object RootMedia {
 
     fun parkTasks(context: Context) = usePipe(context) { it.parkTasks() }
 
-    fun parkFile(context: Context, file: String, root: Uri?) = usePipe(context) {
-        if (root == null) it.open(file, RootWorker.PARK_OPEN)
-        else it.open(file, RootWorker.PARK_MANUAL_OPEN, path(root, park = true))
+    fun parkFile(context: Context, file: String, source: ParkSource) = usePipe(context) {
+        when (source) {
+            ParkSource.Database -> it.open(file, RootWorker.PARK_OPEN)
+            is ParkSource.Folder -> it.open(file, RootWorker.PARK_MANUAL_OPEN, path(source.uri, park = true))
+        }
     }
 
     fun open(context: Context, uri: Uri): MediaReader {

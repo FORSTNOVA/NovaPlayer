@@ -7,11 +7,13 @@ import android.util.Log
 import androidx.compose.runtime.*
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.novaplayer.app.data.MediaLibraryCache
 import com.novaplayer.app.data.MediaScanner
 import com.novaplayer.app.data.NpPrefs
-import com.novaplayer.app.data.ParkLibrary
 import com.novaplayer.app.data.RootMedia
 import com.novaplayer.app.model.MediaEntry
 import com.novaplayer.app.model.Playlist
@@ -30,8 +32,9 @@ internal class LibraryState(private val context: Application) : AndroidViewModel
     val hasRoot get() = roots.any { RootMedia.isRoot(it.toUri()) }
     var scanned by mutableStateOf<List<MediaEntry>>(emptyList())
         private set
-    var loading by mutableStateOf(true)
-        private set
+    val parkConnection = ParkConnection(context, viewModelScope)
+    val loading get() = scanning || parkConnection.loading
+    private var scanning by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
         private set
     private var scanJob: Job? = null
@@ -46,7 +49,14 @@ internal class LibraryState(private val context: Application) : AndroidViewModel
     var selectedForPlaylist by mutableStateOf(listOf<Uri>())
 
     init {
-        scanJob = viewModelScope.launch { scan(useCache = true, refreshPark = false) }
+        scanJob = viewModelScope.launch { scan(useCache = true, retryRoot = false) }
+        // Returning from the player or rotating the screen does not reopen the app.
+        // Keep ordinary media usable even while a Root authorization prompt is pending.
+        viewModelScope.launch {
+            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                parkConnection.refreshSaved()
+            }
+        }
     }
 
     fun refreshRecent() {
@@ -67,7 +77,7 @@ internal class LibraryState(private val context: Application) : AndroidViewModel
     fun addRoot(uri: Uri) {
         NpPrefs.addRoot(context, uri.toString())
         roots = NpPrefs.roots(context)
-        startScan(refreshPark = false)
+        startScan(retryRoot = false)
     }
 
     fun removeRoot(uri: Uri) {
@@ -78,30 +88,29 @@ internal class LibraryState(private val context: Application) : AndroidViewModel
         NpPrefs.removeRoot(context, uri.toString())
         scanned = scanned.filterNot { it.uri.toString().startsWith("$uri/") }
         roots = NpPrefs.roots(context)
-        startScan(refreshPark = false)
+        startScan(retryRoot = false)
     }
 
-    fun rescan() = startScan(refreshPark = true)
+    fun rescan() {
+        parkConnection.refreshSaved()
+        startScan(retryRoot = hasRoot)
+    }
 
-    private fun startScan(refreshPark: Boolean) {
+    private fun startScan(retryRoot: Boolean) {
         val previous = scanJob
         previous?.cancel()
         scanJob = viewModelScope.launch {
             previous?.join()
-            scan(useCache = false, refreshPark = refreshPark)
+            scan(useCache = false, retryRoot = retryRoot)
         }
     }
 
-    private suspend fun scan(useCache: Boolean, refreshPark: Boolean) {
+    private suspend fun scan(useCache: Boolean, retryRoot: Boolean) {
         val directories = roots
-        loading = true
+        scanning = true
         error = null
         try {
-            if (refreshPark) {
-                val park = ParkLibrary.catalog
-                withContext(Dispatchers.IO) { RootMedia.retryAuthorization() }
-                if (park != null) ParkLibrary.refresh(context, park.root, park)
-            }
+            if (retryRoot) withContext(Dispatchers.IO) { RootMedia.retryAuthorization() }
             if (directories.isEmpty()) {
                 scanned = emptyList()
                 return
@@ -120,11 +129,11 @@ internal class LibraryState(private val context: Application) : AndroidViewModel
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            // SAF、Root、下载清单、媒体缓存均在此任务边界报告失败。
+            // SAF、Root、媒体缓存均在此任务边界报告失败。
             Log.e("MediaLibrary", "媒体库更新失败", failure)
             error = "媒体库更新失败 · ${failure.localizedMessage}"
         } finally {
-            loading = false
+            scanning = false
         }
     }
 

@@ -3,10 +3,12 @@ package com.novaplayer.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.core.net.toUri
 import com.novaplayer.app.model.MediaEntry
 import com.novaplayer.app.model.Playlist
 import com.novaplayer.app.model.SortOrder
 import com.novaplayer.app.model.SortField
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +19,8 @@ object NpPrefs {
 
     private const val FILE = "nova_player"
     private const val KEY_ROOTS = "roots"
+    private const val KEY_PARK_SOURCE = "hentaipark_source"
+    private const val PARK_DATABASE = "download_tasks"
     private const val KEY_HISTORY = "history"
     private const val POSITION_PREFIX = "pos_"
     private const val KEY_PLAYLISTS = "playlists"
@@ -57,6 +61,25 @@ object NpPrefs {
         val set = prefs(context).getStringSet(KEY_ROOTS, emptySet())?.toMutableSet() ?: mutableSetOf()
         set.remove(uriString)
         prefs(context).edit().putStringSet(KEY_ROOTS, set).apply()
+    }
+
+    // No entry means disconnected. A database connection follows the app's current
+    // download paths, whereas a manual choice must reopen exactly the selected URI.
+    internal fun parkSource(context: Context): ParkSource? =
+        when (val value = prefs(context).getString(KEY_PARK_SOURCE, null)) {
+            null -> null
+            PARK_DATABASE -> ParkSource.Database
+            else -> ParkSource.Folder(value.toUri())
+        }
+
+    internal fun setParkSource(context: Context, source: ParkSource?) {
+        val editor = prefs(context).edit()
+        when (source) {
+            null -> editor.remove(KEY_PARK_SOURCE)
+            ParkSource.Database -> editor.putString(KEY_PARK_SOURCE, PARK_DATABASE)
+            is ParkSource.Folder -> editor.putString(KEY_PARK_SOURCE, source.uri.toString())
+        }
+        if (!editor.commit()) throw IOException("无法保存 HentaiPark 连接设置")
     }
 
     // ---------- 播放历史 ----------

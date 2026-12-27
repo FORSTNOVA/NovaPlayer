@@ -89,7 +89,7 @@ class ParkLibraryTest {
     @Test fun mixedLibraryDeduplicatesPathsButPreservesUnrelatedFilesAndMetadata() {
         val song = ParkTrack("private/example/files/Music/song.wav", "Song", emptyList(), false, 42, emptyList())
         val video = ParkTrack("shared/Movies/clip.mp4", "Clip", emptyList(), true, 99, emptyList())
-        val catalog = ParkCatalog(listOf(ParkWork("work", "Album", "Source", listOf(song, video, song))), null)
+        val catalog = ParkCatalog(listOf(ParkWork("work", "Album", "Source", listOf(song, video, song))), ParkSource.Database)
         val copy = MediaEntry(Uri.parse("content://another/song.wav"), "Song", false)
         val root = MediaEntry(Uri.parse("content://${RootMedia.AUTHORITY}/${song.path}"), "song", false, 42, 3000)
         val saf = MediaEntry(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AMovies/document/primary%3AMovies%2Fclip.mp4"),

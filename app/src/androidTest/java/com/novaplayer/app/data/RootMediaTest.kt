@@ -1,11 +1,14 @@
 package com.novaplayer.app.data
 
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.system.Os
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -13,7 +16,10 @@ import androidx.media3.datasource.DataSpec
 import com.novaplayer.app.playback.LibrarySources
 import com.novaplayer.app.playback.ParkDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.novaplayer.app.ui.MainActivity
+import com.novaplayer.app.ui.ParkConnection
 import com.novaplayer.app.ui.externalMediaUri
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -25,16 +31,26 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 
 class RootMediaTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val originalSource = NpPrefs.parkSource(context)
     private val folder = RootMedia.privateData.buildUpon().appendPath("example.player").build()
     private val roots = listOf(folder.toString())
     private val name = "中文 ' # % | $ 01.WAV"
     private val uri = folder.buildUpon().appendPath(name).build()
+
+    @After fun restoreSource() {
+        if (NpPrefs.parkSource(context) != originalSource) NpPrefs.setParkSource(context, originalSource)
+    }
 
     @Test fun scopeAndContentGrants() {
         assertEquals("private/example.player/$name", RootMedia.authorizedPath(uri, roots))
@@ -149,6 +165,136 @@ class RootMediaTest {
         }
     }
 
+    @Test fun homeOpensSavedFolderAndRescansAfterBackground() {
+        val base = context.cacheDir.resolve("park-foreground")
+        val directory = "下载 #1 + 100%"
+        val root = ParkSource.Folder(RootMedia.shared.buildUpon().appendPath(directory).build())
+        val source = base.resolve(directory).resolve(ParkPaths.digest("site"))
+        val work = source.resolve(ParkPaths.digest("series"))
+        check(work.mkdirs())
+        val first = work.resolve("video_480p.m3u8")
+        val second = work.resolve("video_720p.m3u8")
+        first.writeText("#EXTM3U\n")
+        fun awaitCount(count: Int) = runBlocking {
+            withTimeout(12_000) { ParkLibrary.updates.first { it?.tracks?.size == count } }
+        }
+        try {
+            withWorker(base) {
+                assertNull(ParkLibrary.catalog)
+                NpPrefs.setParkSource(context, root)
+                ActivityScenario.launch(MainActivity::class.java).use { home ->
+                    assertEquals(root, requireNotNull(awaitCount(1)).source)
+                    home.moveToState(Lifecycle.State.CREATED)
+                    runBlocking {
+                        withTimeout(5_000) {
+                            ProcessLifecycleOwner.get().lifecycle.currentStateFlow.first { it == Lifecycle.State.CREATED }
+                        }
+                    }
+                    second.writeText("#EXTM3U\n")
+                    home.moveToState(Lifecycle.State.RESUMED)
+                    assertEquals(root, requireNotNull(awaitCount(2)).source)
+                    assertEquals(root, NpPrefs.parkSource(context))
+                }
+            }
+        } finally {
+            runBlocking { ParkLibrary.disconnect(context) }
+            for (file in listOf(first, second, work, source, base.resolve(directory), base)) check(file.delete())
+        }
+    }
+
+    @Test fun unavailableSavedFolderCanBeRetriedOrForgotten() {
+        val base = context.cacheDir.resolve("park-retry")
+        val directory = base.resolve("offline")
+        val root = ParkSource.Folder(Uri.withAppendedPath(RootMedia.shared, "offline"))
+        val source = directory.resolve(ParkPaths.digest("site"))
+        val work = source.resolve(ParkPaths.digest("series"))
+        val file = work.resolve("video_720p.m3u8")
+        check(base.mkdir())
+        try {
+            withWorker(base) {
+                NpPrefs.setParkSource(context, root)
+                runBlocking {
+                    val connection = ParkConnection(context, this)
+                    connection.refreshSaved()
+                    coroutineContext.job.children.toList().joinAll()
+                    assertTrue(requireNotNull(connection.failure).contains("offline"))
+                    assertEquals(root, NpPrefs.parkSource(context))
+                    assertNull(ParkLibrary.catalog)
+                    check(work.mkdirs())
+                    file.writeText("#EXTM3U\n")
+                    connection.retry()
+                    coroutineContext.job.children.toList().joinAll()
+                    assertNull(connection.failure)
+                    assertEquals(root, requireNotNull(ParkLibrary.catalog).source)
+                    assertEquals("video_720p.m3u8", requireNotNull(ParkLibrary.catalog).tracks.values.single().file)
+                    check(file.delete())
+                    connection.refreshSaved()
+                    coroutineContext.job.children.toList().joinAll()
+                    assertNotNull(connection.failure)
+                    assertEquals(root, NpPrefs.parkSource(context))
+                    connection.disconnect()
+                    coroutineContext.job.children.toList().joinAll()
+                    assertNull(connection.failure)
+                    assertNull(connection.saved)
+                    assertNull(ParkLibrary.catalog)
+                    assertNull(NpPrefs.parkSource(context))
+                }
+            }
+        } finally {
+            runBlocking { ParkLibrary.disconnect(context) }
+            for (entry in listOf(work, source, directory, base)) check(entry.delete())
+        }
+    }
+
+    @Test fun databaseIsDistinctFromDisconnectedAndFailedSwitchKeepsWorkingSource() {
+        val base = context.cacheDir.resolve("park-auto-db")
+        val app = base.resolve(ParkDatabase.PACKAGE)
+        val files = app.resolve("files")
+        val databaseDir = files.resolve("park")
+        val db = databaseDir.resolve("park.db")
+        check(databaseDir.mkdirs())
+        val user = android.os.Process.myUserHandle().hashCode()
+        val dir = "/storage/emulated/$user/Media/${ParkPaths.digest("site")}/${ParkPaths.digest("book")}"
+        val row = """{"media":"video","item":{"source":"site","id":"book","title":"Demo"},
+            "completed":["clip"],"chapters":[{"id":"clip","title":"Clip"}],
+            "videoFiles":{"clip":"video_720p.mp4"}}"""
+        try {
+            SQLiteDatabase.openOrCreateDatabase(db, null).use {
+                it.execSQL("CREATE TABLE download_tasks(dir TEXT, json TEXT, created_at INTEGER)")
+                it.execSQL("INSERT INTO download_tasks VALUES(?,?,1)", arrayOf(dir, row))
+            }
+            withWorker(base) {
+                runBlocking { ParkLibrary.disconnect(context) }
+                val fresh = runBlocking { ParkConnection(context, this).apply { refreshSaved() } }
+                assertNull(fresh.saved)
+                assertNull(fresh.failure)
+                assertNull(ParkLibrary.catalog)
+                val automatic = runBlocking { ParkLibrary.refresh(context, ParkSource.Database) }
+                assertEquals(ParkSource.Database, NpPrefs.parkSource(context))
+                assertEquals("video_720p.mp4", automatic.tracks.values.single().file)
+                val missing = ParkSource.Folder(Uri.withAppendedPath(RootMedia.shared, "missing"))
+                val failed = runBlocking { ParkConnection(context, this).apply { connect(missing) } }
+                assertNotNull(failed.failure)
+                assertEquals(ParkSource.Database, failed.saved)
+                assertEquals(ParkSource.Database, NpPrefs.parkSource(context))
+                assertSame(automatic, ParkLibrary.catalog)
+                val reopened = runBlocking { ParkConnection(context, this).apply { refreshSaved() } }
+                assertNull(reopened.failure)
+                assertNotSame(automatic, ParkLibrary.catalog)
+                assertEquals(ParkSource.Database, ParkLibrary.catalog?.source)
+                runBlocking { ParkConnection(context, this).apply { refreshSaved(); disconnect() } }
+                assertNull(ParkLibrary.catalog)
+                assertNull(NpPrefs.parkSource(context))
+                runBlocking { ParkConnection(context, this).refreshSaved() }
+                assertNull(ParkLibrary.catalog)
+            }
+        } finally {
+            runBlocking { ParkLibrary.disconnect(context) }
+            check(SQLiteDatabase.deleteDatabase(db))
+            for (file in listOf(databaseDir, files, app, base)) check(file.delete())
+        }
+    }
+
     // Two 2-second 96x64 solid-colour AVC segments at 2 fps. The second has an IDR but
     // no in-band SPS/PPS. Starting it with a new extractor used to buffer until EOF.
     @Test fun prepareAvcFromMiddleOfLocalPlaylist() {
@@ -185,7 +331,7 @@ class RootMediaTest {
             })
             return withWorker(base) {
                 val root = folder.buildUpon().appendPath("files").build()
-                val entry = runBlocking { ParkLibrary.refresh(context, root).tracks.values.single() }
+                val entry = runBlocking { ParkLibrary.refresh(context, ParkSource.Folder(root)).tracks.values.single() }
                 val ready = CompletableFuture<Long>()
                 lateinit var player: ExoPlayer
                 instrumentation.runOnMainSync {
@@ -208,7 +354,7 @@ class RootMediaTest {
                 }
             }
         } finally {
-            ParkLibrary.disconnect()
+            runBlocking { ParkLibrary.disconnect(context) }
             for (file in listOf(next, first, parts, list, work, source, files, app, base)) check(file.delete())
         }
     }
@@ -239,18 +385,20 @@ class RootMediaTest {
         check(empty.mkdir())
         try {
             withWorker(base) {
-                val missing = assertThrows(IOException::class.java) { runBlocking { ParkLibrary.refresh(context, null) } }
+                val missing = assertThrows(IOException::class.java) { runBlocking { ParkLibrary.refresh(context, ParkSource.Database) } }
                 assertTrue(missing.message!!.contains("默认目录"))
                 assertEquals("files", RootMedia.list(context, folder, park = true).single().name)
                 val root = folder.buildUpon().appendPath("files").build()
                 assertThrows(IOException::class.java) {
-                    runBlocking { ParkLibrary.refresh(context, Uri.withAppendedPath(root, "empty")) }
+                    runBlocking { ParkLibrary.refresh(context, ParkSource.Folder(Uri.withAppendedPath(root, "empty"))) }
                 }
                 runBlocking {
                     for (choice in listOf(root, Uri.withAppendedPath(RootMedia.shared, "example.player"),
                         Uri.withAppendedPath(RootMedia.external, "example.player/files"))) {
-                        val library = ParkLibrary.refresh(context, choice)
-                        assertEquals(choice, library.root)
+                        val source = ParkSource.Folder(choice)
+                        val library = ParkLibrary.refresh(context, source)
+                        assertEquals(source, library.source)
+                        assertEquals(source, NpPrefs.parkSource(context))
                         assertEquals(2, library.works.size)
                         val song = library.works.single { !it.video }.tracks.single()
                         assertEquals("Song.wav", song.name)
@@ -292,14 +440,15 @@ class RootMediaTest {
                             direct.open(DataSpec.Builder().setUri(piece).setPosition(segment.length() + 1).build())
                         }
                         assertThrows(IOException::class.java) { direct.open(DataSpec(Uri.parse("https://example.org/test.ts"))) }
-                        ParkLibrary.disconnect()
+                        ParkLibrary.disconnect(context)
+                        assertNull(NpPrefs.parkSource(context))
                         assertThrows(IOException::class.java) { direct.open(DataSpec(piece)) }
                         assertThrows(IOException::class.java) { RootMedia.open(context, song.uri) }
                     }
                 }
             }
         } finally {
-            ParkLibrary.disconnect()
+            runBlocking { ParkLibrary.disconnect(context) }
             for (file in listOf(segment, playlist, pieces, episode, series, json, audio, sub, chapter,
                 work, source, source.parentFile!!, empty, files, files.parentFile!!, base)) check(file.delete())
         }

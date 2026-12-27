@@ -111,6 +111,7 @@ private fun Destinations(rail: Boolean, itemWidth: Dp, current: Destination, cha
 
 @Composable
 private fun Home(context: MainActivity, library: LibraryState) {
+    val connection = library.parkConnection
     val park by ParkLibrary.updates.collectAsState()
     val authError by RootMedia.authorizationFailure.collectAsState()
     val items = remember(library.scanned, park) {
@@ -160,7 +161,8 @@ private fun Home(context: MainActivity, library: LibraryState) {
     fun play(queue: List<MediaEntry>, index: Int) {
         val missing = queue.firstOrNull { ParkLibrary.isPark(it.uri) && park?.contains(it.uri) != true }
         if (missing != null) {
-            notify("请先连接包含「${missing.displayName}」的 HentaiPark 目录")
+            notify(if (connection.loading) "正在读取 HentaiPark 下载，请稍后播放"
+                else "请先连接包含「${missing.displayName}」的 HentaiPark 目录")
             return
         }
         context.startActivity(Intent(context, PlayerActivity::class.java).apply {
@@ -191,7 +193,7 @@ private fun Home(context: MainActivity, library: LibraryState) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                         Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
                             if (showPark) {
-                                ParkScreen(onBack = { showPark = false }, onLibrary = {
+                                ParkScreen(connection, onBack = { showPark = false }, onLibrary = {
                                     showPark = false
                                     tab = Destination.LIBRARY
                                 }) { work, index -> play(work.queue(), index) }
@@ -199,15 +201,18 @@ private fun Home(context: MainActivity, library: LibraryState) {
                                 val problem = library.error
                                 if (tab == Destination.LIBRARY || tab == Destination.FOLDERS) {
                                     if (library.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    val parkError = connection.failure
                                     if (problem != null) ErrorNotice(problem, library::rescan)
-                                    else if (authError != null && (park != null || library.hasRoot)) {
+                                    if (parkError != null) {
+                                        ErrorNotice("HentaiPark · $parkError", connection::retry)
+                                    } else if (problem == null && authError != null && (park != null || library.hasRoot)) {
                                         ErrorNotice("Root 授权失败 · ${authError?.message}", library::rescan)
                                     }
                                 }
                                 pages.SaveableStateProvider(tab.name) {
                                     when (tab) {
                                         Destination.LIBRARY -> LibraryPage(
-                                            items, library, mini.entry?.uri, hasPark = park != null,
+                                            items, library, mini.entry?.uri, hasPark = park != null || connection.saved != null,
                                             choose = { picker.launch(null) }, add = { sources = true },
                                             scale = { showScale = true }, play = ::play, addToList = { target = it },
                                         )
